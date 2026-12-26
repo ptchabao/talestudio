@@ -20,11 +20,20 @@ const MODELS = {
   /** Identity checks compare two images: a smaller model is plenty. */
   check: process.env.RODIUM_CHECK_MODEL ?? "anthropic/claude-sonnet-5-5",
   image: process.env.RODIUM_IMAGE_MODEL ?? "bytedance/seedream-5-0-lite",
-  /** Another provider's model, used while the first one is down. Empty string = none. */
-  imageBackup: process.env.RODIUM_IMAGE_BACKUP_MODEL ?? "bytedance/seedream-5-0-pro",
   video: process.env.RODIUM_VIDEO_MODEL ?? "bytedance/seedance-1-0-pro",
   speech: process.env.RODIUM_SPEECH_MODEL ?? "openai/gpt-4o-mini-tts",
   transcribe: process.env.RODIUM_TRANSCRIBE_MODEL ?? "openai/gpt-4o-transcribe-diarize",
+};
+
+/**
+ * Tried in order while the main model is unavailable (comma-separated, empty = none). What fails is usually the
+ * company Rodium buys from, not the model: Runware serves nano-banana, Grok, MiniMax and Seedance, so the first
+ * backups are served by Google directly. gemini-3.1-flash-lite-image is nano-banana-2-lite under its own name.
+ */
+const list = (value: string) => value.split(",").map((m) => m.trim()).filter(Boolean);
+const BACKUPS = {
+  image: list(process.env.RODIUM_IMAGE_BACKUP_MODELS ?? "google/gemini-3.1-flash-lite-image,bytedance/seedream-5-0-pro"),
+  video: list(process.env.RODIUM_VIDEO_BACKUP_MODELS ?? "google/veo-3.1-lite"),
 };
 
 /** 1 RODI = 1 XOF. XOF is pegged to the euro, so this only moves with EUR/USD. */
@@ -54,6 +63,8 @@ const IMAGE_RODI: Record<string, number> = {
   "google/nano-banana-2-lite": 26.5,
   "google/nano-banana-2": 54.4,
   "google/gemini-3.1-flash-image": 61,
+  /** Token-billed: ~1290 output tokens at 23 650 / MTok, plus the prompt and references. */
+  "google/gemini-3.1-flash-lite-image": 31,
 };
 
 /**
@@ -71,7 +82,7 @@ const VIDEO: Record<string, { rodiPerSecond: number; durations: number[]; resolu
   "google/veo-3.1-fast": { rodiPerSecond: 63.1, durations: [4, 6, 8], resolution: "720p" },
 };
 const imageRodi = (model: string) => IMAGE_RODI[model] ?? 50;
-const videoSpec = () => VIDEO[MODELS.video] ?? { rodiPerSecond: 75, durations: [5, 10], resolution: undefined };
+const videoSpec = (model: string) => VIDEO[model] ?? { rodiPerSecond: 75, durations: [5, 10], resolution: undefined };
 
 /** Every request body (base64 images included) must stay under 10 MiB, or the gateway returns 413. */
 const MAX_BODY = 10 * 1024 * 1024;
@@ -205,34 +216,46 @@ async function references(urls: string[]): Promise<string[]> {
 }
 
 async function generate(prompt: string, size: string, images: string[]): Promise<GeneratedAsset> {
-  const run = async (model: string) => {
+  return withBackups("image", [MODELS.image, ...BACKUPS.image], async (model) => {
     const out = await postJson<MediaOut>("/images/generations", { model, prompt, size, n: 1, ...(images.length ? { images } : {}) }, 3 * 60_000);
     return media(out, "image/png", usd(imageRodi(model)), `rodium:${model}`);
-  };
-  try {
-    return await run(MODELS.image);
-  } catch (err) {
-    // The model is down, or this key may not use it. Anything else (bad request, empty wallet) would fail the same way.
-    const unavailable = err instanceof RodiumError && (err.status >= 500 || err.status === 403 || err.status === 404);
-    if (!unavailable || !MODELS.imageBackup || MODELS.imageBackup === MODELS.image) throw err;
-    console.warn(`[ai:image] ${MODELS.image} unavailable, using ${MODELS.imageBackup}: ${err.message}`);
-    return run(MODELS.imageBackup);
+  });
+}
+
+/**
+ * Next model when one is down or this key may not use it. Anything else (bad request, empty wallet) would fail the
+ * same way, and after our own timeout the first model may still finish and be billed.
+ */
+async function withBackups<T>(step: string, models: string[], run: (model: string) => Promise<T>): Promise<T> {
+  const queue = [...new Set(models)];
+  for (;;) {
+    const model = queue.shift()!;
+    try {
+      return await run(model);
+    } catch (err) {
+      const unavailable = err instanceof RodiumError && err.code !== "timeout" && (err.status >= 500 || err.status === 403 || err.status === 404);
+      if (!unavailable || !queue.length) throw err;
+      console.warn(`[ai:${step}] ${model} unavailable, trying ${queue[0]}: ${err.message}`);
+    }
   }
 }
 
 export class RodiumVideoGenerator implements VideoGenerator {
   async animate(input: { imageUrl: string; prompt: string; durationSec: number; aspect: Format }): Promise<GeneratedAsset> {
-    // Round up to a length the model renders: the renderer trims every clip to the shot length and keeps only the voice track.
-    const { rodiPerSecond, durations, resolution } = videoSpec();
-    const seconds = durations.find((s) => s >= input.durationSec) ?? durations.at(-1)!;
-    const veo = MODELS.video.startsWith("google/veo");
-    const out = await postJson<MediaOut>(
-      "/videos/generations",
-      { model: MODELS.video, prompt: input.prompt, image: dataUrl(await download(input.imageUrl)), duration_seconds: seconds, aspect_ratio: input.aspect, ...(resolution ? { resolution } : {}), ...(veo ? { resize_mode: "crop", generate_audio: false } : {}) },
-      // The call is synchronous: Rodium documents up to ~10 minutes.
-      12 * 60_000,
-    );
-    return media(out, "video/mp4", usd(seconds * rodiPerSecond), `rodium:${MODELS.video}`);
+    const image = dataUrl(await download(input.imageUrl));
+    return withBackups("video", [MODELS.video, ...BACKUPS.video], async (model) => {
+      // Round up to a length the model renders: the renderer trims every clip to the shot length and keeps only the voice track.
+      const { rodiPerSecond, durations, resolution } = videoSpec(model);
+      const seconds = durations.find((s) => s >= input.durationSec) ?? durations.at(-1)!;
+      const veo = model.startsWith("google/veo");
+      const out = await postJson<MediaOut>(
+        "/videos/generations",
+        { model, prompt: input.prompt, image, duration_seconds: seconds, aspect_ratio: input.aspect, ...(resolution ? { resolution } : {}), ...(veo ? { resize_mode: "crop", generate_audio: false } : {}) },
+        // The call is synchronous: Rodium documents up to ~10 minutes.
+        12 * 60_000,
+      );
+      return media(out, "video/mp4", usd(seconds * rodiPerSecond), `rodium:${model}`);
+    });
   }
 }
 
