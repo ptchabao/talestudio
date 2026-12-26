@@ -252,7 +252,7 @@ export const en = {
     style: "Style",
     styles: { cinematic: "Cinematic", anime: "Anime", "pixar-3d": "3D animation", watercolor: "Watercolor", comic: "Comic", claymation: "Claymation" },
     language: "Dialogue language",
-    length: "Length · {n}s",
+    length: "Length · {n}",
     inherited: "{style} · dialogue in {language}",
     continuity: "The writer knows the project's bible, its recurring cast and earlier productions.",
     storyboardNow: "Storyboard now",

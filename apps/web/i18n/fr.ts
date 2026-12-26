@@ -253,7 +253,7 @@ export const fr: Dictionary = {
     style: "Style",
     styles: { cinematic: "Cinématique", anime: "Anime", "pixar-3d": "Animation 3D", watercolor: "Aquarelle", comic: "Bande dessinée", claymation: "Pâte à modeler" },
     language: "Langue des dialogues",
-    length: "Durée · {n} s",
+    length: "Durée · {n}",
     inherited: "{style} · dialogues en {language}",
     continuity: "Le scénariste connaît la bible du projet, ses personnages récurrents et les productions précédentes.",
     storyboardNow: "Storyboard maintenant",

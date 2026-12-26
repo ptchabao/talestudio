@@ -1,5 +1,7 @@
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 
 /**
  * Key layout
@@ -58,6 +60,13 @@ export async function putObject({ key, body, contentType, retentionDays }: PutOp
       CacheControl: isRawKey(key) ? "private, max-age=3600" : "public, max-age=31536000, immutable",
     }),
   );
+  return key;
+}
+
+/** Upload a local file as a stream (long videos do not fit comfortably in memory). */
+export async function putFile({ key, path, contentType }: { key: string; path: string; contentType: string }): Promise<string> {
+  const { size } = await stat(path);
+  await s3.send(new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: createReadStream(path), ContentLength: size, ContentType: contentType, CacheControl: "public, max-age=31536000, immutable" }));
   return key;
 }
 

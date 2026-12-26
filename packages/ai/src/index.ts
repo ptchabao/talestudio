@@ -7,7 +7,7 @@ import { rodiumClaude, RodiumImageGenerator, RodiumSpeechSynthesizer, RodiumTran
 import type { Providers } from "./types";
 
 export * from "./types";
-export { enforceQuotes, ScriptRefusedError, splitSources } from "./anthropic";
+export { appendPart, enforceQuotes, ScriptRefusedError, splitSources } from "./anthropic";
 export { pickVoice, voiceKind } from "./elevenlabs";
 export { withFallback } from "./fallback";
 export { RodiumError } from "./rodium";

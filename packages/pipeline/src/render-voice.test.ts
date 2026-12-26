@@ -42,15 +42,16 @@ vi.mock("@talestudio/db", () => {
 });
 vi.mock("@talestudio/storage", () => ({
   keys: { final: (...p: string[]) => p.join("/") },
+  putFile: async ({ key }: { key: string }) => key,
   putObject: async ({ key }: { key: string }) => key,
   getObjectBytes: async (key: string) => new TextEncoder().encode(key),
 }));
 vi.mock("@talestudio/ai", () => ({
   buildSrt: () => "",
   ffmpegAvailable: async () => true,
-  renderEpisode: async ({ clips }: { clips: RenderClip[] }) => {
+  renderEpisode: async ({ clips }: { clips: RenderClip[] }, save: (out: object) => unknown) => {
     rendered.clips = clips;
-    return { video: new Uint8Array(), thumbnail: new Uint8Array() };
+    return save({ videoPath: "final.mp4", thumbnail: new Uint8Array() });
   },
 }));
 vi.mock("@talestudio/core", async (original) => ({ ...(await original<object>()), PLANS: { studio: { watermark: false } } }));
@@ -59,8 +60,8 @@ describe("renderFinal", () => {
   it("mixes the voice of every spoken shot, on camera (lip-synced) or narrated", async () => {
     const { createActivities } = await import("./activities");
     await createActivities({} as Providers).runBlockItem("e1", "render", "renderFinal", 0);
-    const text = (b?: Uint8Array) => (b ? new TextDecoder().decode(b) : null);
-    expect(rendered.clips.map((c) => [text(c.bytes), text(c.audio)])).toEqual([
+    const text = async (load?: () => Promise<Uint8Array>) => (load ? new TextDecoder().decode(await load()) : null);
+    expect(await Promise.all(rendered.clips.map(async (c) => [await text(c.load), await text(c.loadAudio)]))).toEqual([
       ["synced0", "voice0"],
       ["clip1", "voice1"],
     ]);

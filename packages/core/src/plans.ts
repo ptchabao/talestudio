@@ -15,8 +15,11 @@ export interface Plan {
   watermark: boolean;
 }
 
+/** Longest production: 20 minutes, i.e. 240 shots. */
+export const MAX_DURATION_SEC = 1200;
+
 export const PLANS: Record<PlanId, Plan> = {
-  payg: { id: "payg", canGenerateVideo: true, maxDurationSec: 180, rawRetentionDays: 14, concurrentJobs: 3, watermark: false },
+  payg: { id: "payg", canGenerateVideo: true, maxDurationSec: MAX_DURATION_SEC, rawRetentionDays: 14, concurrentJobs: 3, watermark: false },
 };
 
 /**

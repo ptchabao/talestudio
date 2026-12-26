@@ -1,4 +1,4 @@
-import { MAX_NEW_PORTRAITS, TOKEN_COSTS, type CostRange } from "@talestudio/core";
+import { MAX_NEW_PORTRAITS, scriptParts, TOKEN_COSTS, type CostRange } from "@talestudio/core";
 import { z } from "zod";
 import type { BlockDefinition } from "./types";
 
@@ -26,7 +26,7 @@ const BLOCKS = [
     status: "scripting",
     // The storyboard base covers the script, the new cast portraits and the final render; keyframes add per shot.
     credits: () => TOKEN_COSTS.storyboardBase,
-    cogs: (_c, _ctx, k) => k.script,
+    cogs: (_c, ctx, k) => scale(k.script, scriptParts(ctx.shots)),
   }),
   define({
     type: "character.cast",

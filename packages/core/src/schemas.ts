@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_DURATION_SEC } from "./plans";
 import { adBriefSchema, MAX_SOURCE_SEC, newsBriefSchema, PLATFORM_IDS, podcastBriefSchema, STUDIOS } from "./studios";
 
 export const EPISODE_STATUSES = [
@@ -51,7 +52,7 @@ export type CreateProjectInput = z.infer<typeof createProjectInput>;
 export const createEpisodeInput = z.object({
   title: z.string().trim().min(2).max(120),
   premise: z.string().trim().min(10).max(2000),
-  durationSec: z.number().int().min(15).max(180).default(60),
+  durationSec: z.number().int().min(15).max(MAX_DURATION_SEC).default(60),
   mode: z.enum(["storyboard", "full"]).default("full"),
   /** "clips": cut an uploaded recording into vertical clips (Podcast to Clips). */
   kind: z.enum(["generated", "clips"]).default("generated"),

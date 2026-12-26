@@ -188,7 +188,7 @@ n'atteint pas `localhost` : la page de retour `/api/payments/cinetpay/return` v�
 
 ### Kubero (studio.pokou.app)
 
-`KUBERO_PASSWORD=… python3 deploy/kubero/deploy.py` crée ou met à jour le pipeline `talestudio` : stockage S3
+`KUBERO_PASSWORD=… python3 deploy/kubero/deploy.py` crée ou met à jour, dans le pipeline `pokou`, les apps `studio*` : stockage S3
 (SeaweedFS), Temporal, PostgreSQL et l'application (web + worker dans un même pod). Kubero clone et construit la
 branche `deploy/studio` à chaque démarrage de pod : poussez la branche, puis redémarrez l'app `studio`.
 Les secrets générés sont dans `deploy/kubero/secrets.env` (ignoré par git) : à sauvegarder.

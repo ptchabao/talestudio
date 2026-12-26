@@ -25,6 +25,8 @@ interface Props {
   library: { id: string; name: string; status: "draft" | "locked"; masterUrl: string | null }[];
 }
 
+const fmtLength = (s: number) => (s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ""}`);
+
 export function NewProductionForm({ projectId, studio, inherited, credits, maxDuration, estimates, defaultPlatforms, library }: Props) {
   const { t } = useI18n();
   const router = useRouter();
@@ -172,7 +174,7 @@ export function NewProductionForm({ projectId, studio, inherited, credits, maxDu
           </div>
         ) : (
         <div className="grid gap-2">
-          <Label htmlFor="duration">{fmt(t.create.length, { n: duration })}</Label>
+          <Label htmlFor="duration">{fmt(t.create.length, { n: fmtLength(duration) })}</Label>
           {ad ? (
             <div role="radiogroup" className="flex gap-2">
               {AD_DURATIONS.filter((d) => d <= maxDuration).map((d) => (

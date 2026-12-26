@@ -2,7 +2,7 @@ import { buildSrt, characterPrompt, clipSrt, createProviders, cutClip, ffmpegAva
 import { estimateContextFor, estimateWorkflow, getBlock, getWorkflow, type Executor, type FanOut, type Stage } from "@talestudio/blocks";
 import { IDENTITY_PACK, MAX_NEW_PORTRAITS, MAX_REFS_PER_CHARACTER, PLANS, TERMINAL_STATUSES, TOKEN_COSTS, tokensForCost, type EpisodeStatus, type Script, type Style } from "@talestudio/core";
 import { and, applyCredits, asc, db, desc, eq, inArray, schema, sql } from "@talestudio/db";
-import { getObjectBytes, keys, putFromUrl, putObject, urlFor } from "@talestudio/storage";
+import { getObjectBytes, keys, putFile, putFromUrl, putObject, urlFor } from "@talestudio/storage";
 import { NonRetryableError, PlanLimitError } from "./errors";
 
 type AssetKind = (typeof schema.asset.$inferInsert)["kind"];
@@ -309,21 +309,21 @@ export function createActivities(providers: Providers = createProviders()) {
         if (video.contentType === "image/svg+xml") return;
         // Always mix the voice asset: the renderer drops the clip's own track, and lip-sync keeps the voice timing.
         const audio = await findAsset(episodeId, "audio", ref);
-        const voice = audio ? await getObjectBytes(audio.storageKey) : undefined;
         clips.push({
           kind: video.contentType.startsWith("video/") ? "video" : "image",
           ext: EXT[video.contentType] ?? "jpg",
           durationSec: shot.durationSec,
-          bytes: await getObjectBytes(video.storageKey),
-          audio: voice?.length ? voice : undefined, // empty = mock voice: silent track
+          load: () => getObjectBytes(video.storageKey),
+          loadAudio: audio ? () => getObjectBytes(audio.storageKey) : undefined,
         });
       }
       if (!(await ffmpegAvailable())) throw new Error("ffmpeg is not installed on this worker");
 
-      const { video, thumbnail } = await renderEpisode({ clips, srt, watermark: PLANS[ep.organization.plan].watermark, format });
       const slug = format.replace(":", "x");
-      const key = await putObject({ key: keys.final(ep.organizationId, ep.id, `${slug}.mp4`), body: video, contentType: "video/mp4" });
-      const thumbKey = ep.thumbnailKey ?? (await putObject({ key: keys.final(ep.organizationId, ep.id, "thumbnail.jpg"), body: thumbnail, contentType: "image/jpeg" }));
+      const { key, thumbKey } = await renderEpisode({ clips, srt, watermark: PLANS[ep.organization.plan].watermark, format }, async ({ videoPath, thumbnail }) => ({
+        key: await putFile({ key: keys.final(ep.organizationId, ep.id, `${slug}.mp4`), path: videoPath, contentType: "video/mp4" }),
+        thumbKey: ep.thumbnailKey ?? (await putObject({ key: keys.final(ep.organizationId, ep.id, "thumbnail.jpg"), body: thumbnail, contentType: "image/jpeg" })),
+      }));
       await db
         .update(schema.episode)
         .set({ renders: sql`${schema.episode.renders} || ${JSON.stringify({ [format]: key })}::jsonb`, thumbnailKey: thumbKey })

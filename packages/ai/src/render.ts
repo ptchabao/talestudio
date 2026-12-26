@@ -5,18 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export interface RenderClip {
-  /** Local bytes of the clip (mp4) or still (image) for mock mode. */
-  bytes: Uint8Array;
+  /** Loads the clip (mp4) or still (image, mock mode). Called when its turn comes: a 20-minute video has 240 clips. */
+  load: () => Promise<Uint8Array>;
   kind: "video" | "image";
   /** File extension matching the bytes (jpg, png, webp, mp4) so FFmpeg picks the right decoder. */
   ext?: string;
   durationSec: number;
-  /** Optional voice track for this shot, mixed at the shot's offset. */
-  audio?: Uint8Array;
+  /** Optional voice track for this shot, mixed at the shot's offset. Empty = silent. */
+  loadAudio?: () => Promise<Uint8Array>;
 }
 
 export interface RenderResult {
-  video: Uint8Array;
+  /** Path of the finished MP4, only valid inside the `save` callback. */
+  videoPath: string;
   thumbnail: Uint8Array;
 }
 
@@ -40,6 +41,9 @@ function run(args: string[], cwd: string, loglevel = "error"): Promise<string> {
   });
 }
 const ffmpeg = (args: string[], cwd: string) => run(args, cwd).then(() => undefined);
+
+/** Above 3 minutes, trade a slightly larger file for a much shorter encode. */
+const LONG_SHOTS = 36;
 
 const FRAME: Record<string, [number, number]> = { "16:9": [1920, 1080], "9:16": [1080, 1920], "1:1": [1080, 1080] };
 
@@ -112,32 +116,35 @@ export async function cutClip(opts: { sourceUrl: string; start: number; end: num
   }
 }
 
-export async function renderEpisode(opts: { clips: RenderClip[]; srt: string; watermark: boolean; format?: string }): Promise<RenderResult> {
+/** Renders to a temporary folder and hands the files to `save`, so a long video never sits in memory. */
+export async function renderEpisode<T>(opts: { clips: RenderClip[]; srt: string; watermark: boolean; format?: string }, save: (out: RenderResult) => Promise<T>): Promise<T> {
   const [W, H] = FRAME[opts.format ?? "16:9"] ?? FRAME["16:9"]!;
   const dir = await mkdtemp(join(tmpdir(), "talestudio-render-"));
   try {
     const parts: string[] = [];
     for (const [i, clip] of opts.clips.entries()) {
       const src = `src_${i}.${clip.ext ?? (clip.kind === "video" ? "mp4" : "jpg")}`;
-      await writeFile(join(dir, src), clip.bytes);
+      await writeFile(join(dir, src), await clip.load());
+      const voice = await clip.loadAudio?.();
       const out = `part_${i}.mp4`;
       const scale = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=30`;
       const input = clip.kind === "image" ? ["-loop", "1", "-t", String(clip.durationSec), "-i", src] : ["-i", src];
-      const audio = clip.audio?.length ? (await writeFile(join(dir, `a_${i}.mp3`), clip.audio), ["-i", `a_${i}.mp3`]) : ["-f", "lavfi", "-t", String(clip.durationSec), "-i", "anullsrc=r=44100:cl=stereo"];
+      const audio = voice?.length ? (await writeFile(join(dir, `a_${i}.mp3`), voice), ["-i", `a_${i}.mp3`]) : ["-f", "lavfi", "-t", String(clip.durationSec), "-i", "anullsrc=r=44100:cl=stereo"];
       await ffmpeg(
         [...input, ...audio, "-t", String(clip.durationSec), "-vf", scale, "-map", "0:v:0", "-map", "1:a:0", "-af", "apad", "-shortest", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "44100", "-ac", "2", out],
         dir,
       );
       parts.push(out);
+      await rm(join(dir, src));
     }
     await writeFile(join(dir, "list.txt"), parts.map((p) => `file '${p}'`).join("\n"));
     await writeFile(join(dir, "subs.srt"), opts.srt);
 
     const filters = [opts.srt.trim() ? "subtitles=subs.srt:force_style='FontSize=22,Outline=2,MarginV=40'" : null, opts.watermark ? "drawtext=text='TaleStudio':x=w-tw-32:y=32:fontsize=28:fontcolor=white@0.6" : null].filter(Boolean);
-    await ffmpeg(["-f", "concat", "-safe", "0", "-i", "list.txt", ...(filters.length ? ["-vf", filters.join(",")] : []), "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-c:a", "aac", "-movflags", "+faststart", "final.mp4"], dir);
+    await ffmpeg(["-f", "concat", "-safe", "0", "-i", "list.txt", ...(filters.length ? ["-vf", filters.join(",")] : []), "-c:v", "libx264", "-preset", opts.clips.length > LONG_SHOTS ? "veryfast" : "medium", "-crf", "21", "-c:a", "aac", "-movflags", "+faststart", "final.mp4"], dir);
     await ffmpeg(["-ss", "1", "-i", "final.mp4", "-frames:v", "1", "-vf", "scale=640:-2", "thumb.jpg"], dir);
 
-    return { video: new Uint8Array(await readFile(join(dir, "final.mp4"))), thumbnail: new Uint8Array(await readFile(join(dir, "thumb.jpg"))) };
+    return await save({ videoPath: join(dir, "final.mp4"), thumbnail: new Uint8Array(await readFile(join(dir, "thumb.jpg"))) });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

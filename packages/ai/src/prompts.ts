@@ -1,4 +1,4 @@
-import { PLATFORMS, type AdBrief, type Character, type Format, type Shot, type Style } from "@talestudio/core";
+import { PLATFORMS, type AdBrief, type Character, type Format, type Script, type Shot, type Style } from "@talestudio/core";
 import type { ScriptRequest } from "./types";
 
 const STYLE_HINTS: Record<Style, string> = {
@@ -142,8 +142,42 @@ Language of spoken lines: ${req.language}
 Write exactly ${shots} shots of ${clipSec} seconds each (total ${req.durationSec}s). Number shots from 0.`;
 }
 
-export function scriptUserPrompt(req: ScriptRequest, shots: number, clipSec: number) {
-  return `${formatUserPrompt(req, shots, clipSec)}${characterMemory(req)}${platformGuidance(req)}`;
+export function scriptUserPrompt(req: ScriptRequest, shots: number, clipSec: number, part?: ScriptPart) {
+  return `${formatUserPrompt(req, shots, clipSec)}${characterMemory(req)}${platformGuidance(req)}${part ? partGuidance(part, shots) : ""}`;
+}
+
+/** One part of a long script, with what the earlier parts already established. */
+export interface ScriptPart {
+  /** From 0. */
+  index: number;
+  count: number;
+  /** Shots of the whole production. */
+  totalShots: number;
+  written: Pick<Script, "logline" | "characters" | "shots">;
+}
+
+function partGuidance({ index, count, totalShots, written }: ScriptPart, shots: number) {
+  const first = written.shots.length;
+  const last = index === count - 1;
+  const soFar = first
+    ? `Logline: ${written.logline}
+Cast so far (reuse these ids and descriptions exactly, and return them again):
+${written.characters.map((c) => `- id "${c.id}": ${c.name} — ${c.appearance} (voice: ${c.voice}; bio: ${c.bio})`).join("\n")}
+What has happened, shot by shot:
+${written.shots.map((s) => `${s.index}. ${s.caption}`).join("\n")}
+Last spoken lines:
+${written.shots.filter((s) => s.line).slice(-6).map((s) => `- ${s.speakerId ?? "narrator"}: ${s.line}`).join("\n")}`
+    : "(nothing yet: this part opens the production)";
+  return `
+
+<long_production>
+The whole production has ${totalShots} shots and is written in ${count} parts. You are writing part ${index + 1} of ${count}: its ${shots} shots only (shots ${first} to ${first + shots - 1}).
+<so_far>
+${soFar}
+</so_far>
+Pace the whole arc over ${count} parts. ${first ? "Continue directly from the last shot, without recapping or repeating earlier scenes." : "Open with the hook and set up what is at stake."} ${last ? "Bring everything to a clear ending." : "Do not conclude: end on something that pulls the viewer into the next part."}
+At most 6 characters over the whole production.
+</long_production>`;
 }
 
 /**

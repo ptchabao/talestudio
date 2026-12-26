@@ -21,7 +21,7 @@ export const PLATFORMS: Record<Platform, { format: Format; /** Recommended maxim
   instagram_feed: { format: "1:1", maxSec: 60, hint: "Instagram feed: striking first frame that works as a still, square framing, captions carry the message." },
   facebook_feed: { format: "1:1", maxSec: 60, hint: "Facebook feed: most people watch muted, so the story must read without sound; key message in the first 3 seconds; square framing." },
   linkedin: { format: "1:1", maxSec: 90, hint: "LinkedIn: professional tone, the value stated early, readable muted, square framing." },
-  youtube: { format: "16:9", maxSec: 180, hint: "YouTube: cinematic widescreen framing, room to develop the story." },
+  youtube: { format: "16:9", maxSec: 1200, hint: "YouTube: cinematic widescreen framing, room to develop the story." },
   x: { format: "16:9", maxSec: 140, hint: "X: get to the point immediately, widescreen framing, works muted with captions." },
 };
 

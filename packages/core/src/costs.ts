@@ -12,7 +12,7 @@ export interface CostRange {
  * at ~565 RODI per USD. The range absorbs EUR/USD moves (RODI = XOF, pegged to the euro) and longer prompts.
  */
 export const STEP_COSTS = {
-  /** Script + storyboard via Claude Opus 5.5 (~5k tokens in, ~8k out with thinking), per episode. */
+  /** Script + storyboard via Claude Opus 5.5 (~5k tokens in, ~8k out with thinking), per part of up to SHOTS_PER_SCRIPT_PART shots. */
   script: { low: 0.12, expected: 0.24, high: 0.4 },
   /** Character / keyframe image, per image (Seedream 5.0 Lite, 27.6 RODI). */
   image: { low: 0.04, expected: 0.049, high: 0.055 },
@@ -86,12 +86,17 @@ export function shotCount(durationSec: number, clipSec = 5): number {
   return Math.max(1, Math.ceil(durationSec / clipSec));
 }
 
+/** Long scripts are written in parts of 3 minutes: one answer cannot hold hundreds of shots. */
+export const SHOTS_PER_SCRIPT_PART = 36;
+
+export const scriptParts = (shots: number) => Math.max(1, Math.ceil(shots / SHOTS_PER_SCRIPT_PART));
+
 /** Cost of goods sold for one episode, on the primary route unless another cost table is given. */
 export function estimateEpisodeCogs(shape: EpisodeShape, costs: StepCosts = STEP_COSTS): CostBreakdown {
   const shots = shotCount(shape.durationSec, shape.clipSec);
   const spokenShots = Math.ceil(shots * shape.spokenShotRatio);
   const lines = {
-    script: costs.script,
+    script: scale(costs.script, scriptParts(shots)),
     image: scale(costs.image, shape.characterImages + shots),
     videoClip: scale(costs.videoClip, shots),
     ttsPerMinute: scale(costs.ttsPerMinute, shape.durationSec / 60),

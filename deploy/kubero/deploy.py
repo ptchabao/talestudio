@@ -6,14 +6,16 @@
 Secrets live in deploy/kubero/secrets.env (gitignored, generated on first run); RODIUM_API_KEY is read from the
 root .env. Re-running updates the existing apps. Every pod start clones and builds BRANCH.
 """
-import json, os, pathlib, secrets, sys, urllib.error, urllib.request
+import json, os, pathlib, secrets, sys, time, urllib.error, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 KUBERO = os.environ.get("KUBERO_URL", "https://kubero.169.58.195.18.sslip.io")
 HOST = os.environ.get("STUDIO_HOST", "studio.pokou.app")
 S3_HOST = os.environ.get("S3_HOST", "s3-studio.169.58.195.18.sslip.io")
 BRANCH = os.environ.get("BRANCH", "deploy/studio")
-PIPELINE, PHASE = "talestudio", "production"
+# This Kubero does not create the namespace of a new pipeline (apps are accepted, then silently dropped), so the
+# studio lives next to the other apps of the existing one. Override PIPELINE once that works.
+PIPELINE, PHASE = os.environ.get("PIPELINE", "pokou"), "production"
 
 
 def read_env(path):
@@ -132,17 +134,6 @@ def apps(s):
 def main():
     status, body = call("POST", "/api/auth/login", {"username": "admin", "password": os.environ["KUBERO_PASSWORD"]})
     token = (body or {}).get("access_token") or sys.exit(f"login failed ({status})")
-    _, pipelines = call("GET", "/api/pipelines", token=token)
-    if PIPELINE not in [p["name"] for p in pipelines["items"]]:
-        phases = [{"name": n, "enabled": n == PHASE, "context": "inClusterContext", "defaultEnvvars": [], "domain": ""} for n in ("review", "test", "stage", PHASE)]
-        status, _ = call("POST", f"/api/pipelines/{PIPELINE}", {
-            "pipelineName": PIPELINE, "domain": "", "reviewapps": False, "phases": phases, "buildpack": pipelines["items"][0]["buildpack"],
-            "git": {"keys": {}, "repository": {"admin": False, "clone_url": "https://github.com/ptchabao/talestudio.git", "ssh_url": "git@github.com:ptchabao/talestudio.git"}, "webhook": {}},
-            "registry": {"host": "", "username": "", "password": ""}, "dockerimage": "", "deploymentstrategy": "git", "buildstrategy": "plain", "resourceVersion": "", "access": {"teams": ["everyone"]},
-        }, token)
-        print(f"pipeline {PIPELINE}: created ({status})")
-        if status >= 400:
-            sys.exit(1)
     specs = apps(load_secrets())
     for key in sys.argv[1:] or list(specs):
         spec = specs[key]
@@ -153,9 +144,12 @@ def main():
             status, _ = call("PUT", f"{base}/{spec['name']}/{version}", spec, token)
         else:
             status, _ = call("POST", f"{base}/new", spec, token)
+        stored = None
+        for _ in range(10):  # Kubero answers before the resource exists
+            stored = stored or call("GET", f"{base}/{spec['name']}", token=token)[1] or time.sleep(2)
         print(f"{spec['name']}: {'updated' if version else 'created'} ({status})")
-        if status >= 400:
-            sys.exit(1)
+        if status >= 400 or not stored:
+            sys.exit(f"{spec['name']} was not stored by Kubero")
 
 
 main()

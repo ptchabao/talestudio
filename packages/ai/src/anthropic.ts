@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
-import { scriptSchema, shotCount, STEP_COSTS } from "@talestudio/core";
+import { scriptParts, scriptSchema, shotCount, SHOTS_PER_SCRIPT_PART, STEP_COSTS, type Script } from "@talestudio/core";
 import { z } from "zod";
 import { claimSchema, highlightSchema } from "@talestudio/core";
 import { AD_SYSTEM_PROMPT, FACTCHECK_SYSTEM_PROMPT, HIGHLIGHTS_SYSTEM_PROMPT, NEWS_SYSTEM_PROMPT, PODCAST_SYSTEM_PROMPT, SCRIPT_SYSTEM_PROMPT, scriptUserPrompt } from "./prompts";
@@ -42,7 +42,18 @@ export class ClaudeScriptWriter implements ScriptWriter {
     const clipSec = 5;
     const shots = shotCount(req.durationSec, clipSec);
     const system = { ad: AD_SYSTEM_PROMPT, news: NEWS_SYSTEM_PROMPT, podcast: PODCAST_SYSTEM_PROMPT, episode: SCRIPT_SYSTEM_PROMPT }[req.format];
-    const { data: script, costUsd } = await structured(this.route, system, scriptUserPrompt(req, shots, clipSec), scriptSchema, "medium");
+    const count = scriptParts(shots);
+    let costUsd = 0;
+    let script: Script = { logline: "", characters: [], shots: [] };
+    for (let index = 0; index < count; index++) {
+      const size = Math.min(SHOTS_PER_SCRIPT_PART, shots - script.shots.length);
+      const part = count > 1 ? { index, count, totalShots: shots, written: script } : undefined;
+      const partReq = part ? { ...req, durationSec: size * clipSec } : req;
+      const out = await structured(this.route, system, scriptUserPrompt(partReq, size, clipSec, part), scriptSchema, "medium");
+      costUsd += out.costUsd;
+      if (part && out.data.shots.length < size) throw new Error(`Script part ${index + 1}/${count} has ${out.data.shots.length} shots instead of ${size}`);
+      script = appendPart(script, out.data, size);
+    }
 
     // Normalise: the model is asked for exact counts, but never trust it with indices or durations.
     script.shots = script.shots.slice(0, shots).map((s, index) => ({ ...s, index, durationSec: clipSec }));
@@ -54,6 +65,17 @@ export class ClaudeScriptWriter implements ScriptWriter {
 
     return { script, costUsd: costUsd || STEP_COSTS.script.expected, provider: this.route.provider };
   }
+}
+
+/** Adds a part to the script. Characters keep their first description: portraits and voices are made from it. */
+export function appendPart(script: Script, part: Script, size: number): Script {
+  const known = new Set(script.characters.map((c) => c.id));
+  const first = script.shots.length;
+  return {
+    logline: script.logline || part.logline,
+    characters: [...script.characters, ...part.characters.filter((c) => !known.has(c.id))],
+    shots: [...script.shots, ...part.shots.slice(0, size).map((s, i) => ({ ...s, index: first + i }))],
+  };
 }
 
 function usageCost(u: { input_tokens: number; output_tokens: number; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null }, p: TokenPrices) {

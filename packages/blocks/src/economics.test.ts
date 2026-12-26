@@ -1,4 +1,4 @@
-import { DIRECT_STEP_COSTS, FORMATS, IDENTITY_PACK, PAYMENT_FEE, STEP_COSTS, TOKEN_COSTS, type StepCosts } from "@talestudio/core";
+import { DIRECT_STEP_COSTS, FORMATS, IDENTITY_PACK, MAX_DURATION_SEC, PAYMENT_FEE, STEP_COSTS, TOKEN_COSTS, type StepCosts } from "@talestudio/core";
 import { describe, expect, it } from "vitest";
 import type { EstimateContext, Stage } from "./types";
 import { estimateWorkflow } from "./workflow";
@@ -19,7 +19,7 @@ const generated = WORKFLOWS.filter((w) => w.id !== "podcast-clips");
 const clipsWorkflows = WORKFLOWS.filter((w) => w.id === "podcast-clips");
 
 function* generatedShapes(): Generator<EstimateContext> {
-  for (let durationSec = 15; durationSec <= 180; durationSec += 15) {
+  for (let durationSec = 15; durationSec <= MAX_DURATION_SEC; durationSec += 15) {
     const shots = durationSec / 5;
     for (const ratio of [0, 0.5, 1]) {
       const spoken = Math.ceil(shots * ratio);
