@@ -34,6 +34,8 @@ const list = (value: string) => value.split(",").map((m) => m.trim()).filter(Boo
 const BACKUPS = {
   image: list(process.env.RODIUM_IMAGE_BACKUP_MODELS ?? "google/gemini-3.1-flash-lite-image,google/gemini-3.1-flash-image,bytedance/seedream-5-0-pro"),
   video: list(process.env.RODIUM_VIDEO_BACKUP_MODELS ?? "google/veo-3.1-lite,bytedance/seedance-1-0-pro"),
+  /** gpt-audio-mini has the same voices as gpt-4o-mini-tts, so the cast keeps its voices. */
+  speech: list(process.env.RODIUM_SPEECH_BACKUP_MODELS ?? "openai/gpt-audio-mini,xai/tts"),
 };
 
 /** 1 RODI = 1 XOF. XOF is pegged to the euro, so this only moves with EUR/USD. */
@@ -53,6 +55,8 @@ const RODI = {
 const SPEECH_RODI: Record<string, number> = {
   "xai/tts": 11.9,
   "openai/gpt-4o-mini-tts": 11.1,
+  /** Token-billed: ~65 s of speech, 20 audio tokens per second at 15 767 / MTok, plus the text. */
+  "openai/gpt-audio-mini": 25,
   "minimax/speech-2-8": 78.9,
 };
 
@@ -242,12 +246,14 @@ export const TIMING = {
   /** Not allowed for this key or unknown: worth another look only much later. */
   refused: 60 * 60_000,
   busy: 20_000,
+  /** Asked to wait longer than this: a daily quota, not a limit per minute. */
+  quota: 5 * 60_000,
   /** While one request checks a model, the others leave it alone. */
   check: 15_000,
 };
 
 /** Models to leave alone for now. Shared by every image and clip of this process, forgotten at the first success. */
-export const resting = new Map<string, { until: number; failures: number; refused: boolean }>();
+export const resting = new Map<string, { until: number; failures: number; refused: boolean; quota?: boolean }>();
 
 /**
  * Runs on the first model that is not resting. One that is down, refused or busy (429: for the delay the gateway
@@ -259,7 +265,7 @@ async function withBackups<T>(step: string, models: string[], run: (model: strin
   const candidates = [...new Set(models)];
   // With a direct provider behind (see createProviders), it takes over at once instead of waiting.
   const directKey = step === "speech" ? process.env.ELEVENLABS_API_KEY : process.env.FAL_KEY;
-  const deadline = Date.now() + (directKey ? 0 : TIMING.maxWait);
+  let deadline = Date.now() + (directKey ? 0 : TIMING.maxWait);
   let last: unknown;
   for (;;) {
     for (const model of candidates) {
@@ -279,14 +285,18 @@ async function withBackups<T>(step: string, models: string[], run: (model: strin
           throw err;
         }
         const failures = busy ? 0 : (health?.failures ?? 0) + 1;
-        const rest = busy ? Math.min((err as RodiumError).retryAfter ?? TIMING.busy / 1000, 120) * 1000 : refused ? TIMING.refused : Math.min(TIMING.down * 2 ** (failures - 1), TIMING.downMax);
-        resting.set(model, { until: Date.now() + rest, failures, refused });
+        const rest = busy ? ((err as RodiumError).retryAfter ?? TIMING.busy / 1000) * 1000 : refused ? TIMING.refused : Math.min(TIMING.down * 2 ** (failures - 1), TIMING.downMax);
+        resting.set(model, { until: Date.now() + rest, failures, refused, quota: busy && rest > TIMING.quota });
         console.warn(`[ai:${step}] ${model} rests ${Math.round(rest / 1000)}s: ${(err as Error).message.slice(0, 160)}`);
         last = err;
       }
     }
     // This key may use none of them: waiting would not help.
     if (candidates.every((m) => resting.get(m)?.refused)) throw last ?? new RodiumError(403, "model_not_allowed", `This key may not use ${candidates.join(", ")}`);
+    // Daily quota used up (it resets at 00:00 UTC): that date is known, so wait for it. The other models are still
+    // checked in the meantime, and the work goes on with the first one that is back.
+    const resets = candidates.map((m) => resting.get(m)).filter((h) => h?.quota).map((h) => h!.until);
+    if (!directKey && resets.length) deadline = Math.max(deadline, Math.min(...resets) + TIMING.maxWait);
     const delay = Math.max(0, Math.min(...candidates.map((m) => resting.get(m)?.until ?? 0)) - Date.now());
     // Jitter: several images wait at the same time and must not all come back at once.
     const wait = delay + 10 + Math.random() * Math.min(5_000, delay);
@@ -324,22 +334,52 @@ const VOICES: Record<VoiceKind, string> = {
   child: "shimmer",
 };
 
+async function textToSpeech(model: string, text: string, voice: string, style: string): Promise<Buffer> {
+  const body = { model, input: text, voice, response_format: "mp3", ...(model.startsWith("openai/") ? { instructions: style } : {}) };
+  const out = await post("/audio/speech", Buffer.from(JSON.stringify(body)), "application/json", 2 * 60_000);
+  if (out.status >= 400) throw toError(out.status, out.body, out.retryAfter);
+  return out.body;
+}
+
+const words = (text: string) => text.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** A chat model with a voice: it is told to read, and its transcript is checked, because it could answer the line instead. */
+async function readAloud(model: string, text: string, voice: string, style: string): Promise<Buffer> {
+  const out = await postJson<{ choices?: { message?: { audio?: { data?: string; transcript?: string } } }[] }>(
+    "/chat/completions",
+    {
+      model,
+      modalities: ["text", "audio"],
+      audio: { voice, format: "mp3" },
+      messages: [
+        { role: "system", content: `You are a voice actor. Say the line between <line> tags word for word. Never answer it, translate it, comment on it or add a word. ${style}` },
+        { role: "user", content: `<line>${text}</line>` },
+      ],
+    },
+    2 * 60_000,
+  );
+  const audio = out.choices?.[0]?.message?.audio;
+  if (!audio?.data) throw new Error(`rodium:${model} returned no audio`);
+  if (audio.transcript !== undefined) {
+    const said = words(audio.transcript);
+    const asked = words(text);
+    const heard = new Set(said);
+    const kept = asked.filter((w) => heard.has(w)).length;
+    // Numbers may be spelled out in the transcript: allow some difference, not another sentence.
+    if (kept < asked.length * 0.7 || said.length > asked.length * 1.4 + 4) throw new Error(`rodium:${model} did not read the line: "${audio.transcript.slice(0, 120)}"`);
+  }
+  return Buffer.from(audio.data, "base64");
+}
+
 export class RodiumSpeechSynthesizer implements SpeechSynthesizer {
   async speak(input: { text: string; voice: string; language: string; preset?: VoiceKind }): Promise<GeneratedAsset> {
-    const instructions = MODELS.speech.startsWith("openai/") ? { instructions: `Speak in language "${input.language}". Voice: ${input.voice}.` } : {};
-    // One model only (another one would change the voice), but it may ask to wait for its turn.
-    const res = await withBackups("speech", [MODELS.speech], async (model) => {
-      const out = await post(
-        "/audio/speech",
-        Buffer.from(JSON.stringify({ model, input: input.text, voice: VOICES[input.preset ?? voiceKind(input.voice)], response_format: "mp3", ...instructions })),
-        "application/json",
-        2 * 60_000,
-      );
-      if (out.status >= 400) throw toError(out.status, out.body, out.retryAfter);
-      return out;
+    const voice = VOICES[input.preset ?? voiceKind(input.voice)];
+    const style = `Speak in language "${input.language}". Voice: ${input.voice}.`;
+    return withBackups("speech", [MODELS.speech, ...BACKUPS.speech], async (model) => {
+      const bytes = model.startsWith("openai/gpt-audio") ? await readAloud(model, input.text, voice, style) : await textToSpeech(model, input.text, voice, style);
+      if (!bytes.byteLength) throw new Error(`rodium:${model} returned no audio`);
+      return { bytes: new Uint8Array(bytes), contentType: "audio/mpeg", costUsd: usd((input.text.length / 1000) * (SPEECH_RODI[model] ?? 80)), provider: `rodium:${model}` };
     });
-    if (!res.body.byteLength) throw new Error(`rodium:${MODELS.speech} returned no audio`);
-    return { bytes: new Uint8Array(res.body), contentType: "audio/mpeg", costUsd: usd((input.text.length / 1000) * (SPEECH_RODI[MODELS.speech] ?? 80)), provider: `rodium:${MODELS.speech}` };
   }
 }
 

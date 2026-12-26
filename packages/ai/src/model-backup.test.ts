@@ -7,6 +7,8 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]);
 let server: Server;
 let base: string;
 let status: Record<string, number> = {};
+let transcript = "";
+let retryAfter = "0.05";
 const asked: Record<string, unknown>[] = [];
 let rodium: typeof import("./rodium");
 
@@ -18,7 +20,8 @@ beforeAll(async () => {
       const json = JSON.parse(body) as { model: string };
       asked.push(json);
       const code = status[json.model] ?? 200;
-      res.writeHead(code, { "content-type": "application/json", ...(code === 429 ? { "retry-after": "0.05" } : {}) });
+      res.writeHead(code, { "content-type": "application/json", ...(code === 429 ? { "retry-after": retryAfter } : {}) });
+      if (code === 200 && req.url!.includes("chat")) return void res.end(JSON.stringify({ choices: [{ message: { audio: { data: Buffer.from("mp3").toString("base64"), transcript } } }] }));
       const data = req.url!.includes("videos") ? { url: "https://x/v.mp4" } : { b64_json: JPEG.toString("base64") };
       res.end(JSON.stringify(code === 200 ? { data: [data] } : { error: { code: "provider_unavailable" } }));
     });
@@ -41,8 +44,9 @@ afterAll(() => {
 beforeEach(() => {
   asked.length = 0;
   status = {};
+  retryAfter = "0.05";
   rodium.resting.clear();
-  Object.assign(rodium.TIMING, { maxWait: 5_000, down: 300, downMax: 300, busy: 100, check: 100 });
+  Object.assign(rodium.TIMING, { maxWait: 5_000, down: 300, downMax: 300, busy: 100, check: 100, quota: 5 * 60_000 });
 });
 
 const LITE = "google/gemini-3.1-flash-lite-image";
@@ -103,6 +107,22 @@ describe("model outage", () => {
     await expect(draw()).rejects.toMatchObject({ name: "ProvidersDownError" });
   });
 
+  it("waits past the usual limit for a daily quota to reset, and resumes earlier if another model is back", async () => {
+    status = { "main/image": 502, [LITE]: 429, [FLASH]: 502, [SEEDREAM]: 502 };
+    Object.assign(rodium.TIMING, { maxWait: 200, quota: 400 });
+    retryAfter = "0.9";
+    setTimeout(() => (status = { ...status, [LITE]: 200 }), 700);
+    expect((await draw()).provider).toBe(`rodium:${LITE}`);
+    expect(models().filter((m) => m === LITE)).toHaveLength(2);
+
+    rodium.resting.clear();
+    asked.length = 0;
+    status = { "main/image": 502, [LITE]: 429, [FLASH]: 502, [SEEDREAM]: 502 };
+    retryAfter = "30000";
+    setTimeout(() => delete status["main/image"], 400);
+    expect((await draw()).provider).toBe("rodium:main/image");
+  });
+
   it("does not wait when the key may use none of the models", async () => {
     status = { "main/image": 403, [LITE]: 403, [FLASH]: 404, [SEEDREAM]: 403 };
     await expect(draw()).rejects.toThrow("403");
@@ -117,5 +137,16 @@ describe("model outage", () => {
     expect(asked[0]).not.toHaveProperty("generate_audio");
     expect(asked[1]).toMatchObject({ model: "google/veo-3.1-lite", duration_seconds: 6, generate_audio: false, resolution: "720p" });
     expect(out.costUsd).toBeLessThan(net(TOKEN_COSTS.videoClip));
+  });
+
+  it("keeps the same voice on the speech backup, and refuses a line it did not read", async () => {
+    status = { "openai/gpt-4o-mini-tts": 502 };
+    const speak = () => new rodium.RodiumSpeechSynthesizer().speak({ text: "Et nos ancêtres, comment ont-ils résisté ?", voice: "girl", language: "fr", preset: "child" });
+    transcript = "Et nos ancêtres, comment ont-ils résisté?";
+    await expect(speak()).resolves.toMatchObject({ provider: "rodium:openai/gpt-audio-mini", contentType: "audio/mpeg" });
+    expect(asked[0]).toMatchObject({ voice: "shimmer" });
+    expect(asked[1]).toMatchObject({ audio: { voice: "shimmer", format: "mp3" } });
+    transcript = "Ils ont résisté avec courage, je vais vous raconter leur histoire.";
+    await expect(speak()).rejects.toThrow("did not read the line");
   });
 });

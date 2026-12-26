@@ -13,9 +13,9 @@ const bookkeeping = proxyActivities<Activities>({
 
 /** Block items call GPU providers: queues can take minutes; back off hard on rate limits. */
 const generation = proxyActivities<Activities>({
-  // Rendering 20 minutes in several formats, or writing its script in parts, takes a while. The heartbeat
+  // Rendering 20 minutes takes a while, and a clip may wait for a provider's daily quota to reset. The heartbeat
   // (sent by the worker) detects a lost worker within a minute, whatever the timeout.
-  startToCloseTimeout: "4 hours",
+  startToCloseTimeout: "26 hours",
   heartbeatTimeout: "1 minute",
   retry: { initialInterval: "10 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes", maximumAttempts: 5, nonRetryableErrorTypes: NON_RETRYABLE },
 });
