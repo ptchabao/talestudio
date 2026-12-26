@@ -250,7 +250,7 @@ export const en = {
       "A retired dragon opens a bakery and the village is not ready for it.",
     ],
     style: "Style",
-    styles: { cinematic: "Cinematic", anime: "Anime", "pixar-3d": "3D animation", watercolor: "Watercolor", comic: "Comic", claymation: "Claymation" },
+    styles: { cinematic: "Cinematic", realistic: "Realistic", "semi-realistic-3d": "Semi-realistic 3D", "pixar-3d": "3D animation", anime: "Anime", watercolor: "Watercolor", comic: "Comic", claymation: "Claymation" },
     language: "Dialogue language",
     length: "Length · {n}",
     inherited: "{style} · dialogue in {language}",

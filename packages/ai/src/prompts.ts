@@ -4,6 +4,8 @@ import type { ScriptRequest } from "./types";
 const STYLE_HINTS: Record<Style, string> = {
   cinematic: "cinematic film still, anamorphic lens, natural lighting, shallow depth of field",
   anime: "high quality anime key visual, clean line art, vibrant cel shading",
+  realistic: "photorealistic live-action photograph, real human proportions, natural skin texture with pores and fine lines, true-to-life materials, colours and lighting, not a 3D render, not an illustration",
+  "semi-realistic-3d": "semi-realistic 3D render, high-end game cinematic look, believable human proportions with slightly stylized features, detailed skin, hair and fabric shaders, physically based lighting",
   "pixar-3d": "stylized 3D animated feature film render, soft global illumination, expressive characters",
   watercolor: "hand-painted watercolor illustration, soft washes, paper texture",
   comic: "graphic novel panel, bold inks, halftone shading",

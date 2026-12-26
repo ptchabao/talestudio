@@ -251,7 +251,7 @@ export const fr: Dictionary = {
       "Un dragon à la retraite ouvre une boulangerie, et le village n'est pas prêt.",
     ],
     style: "Style",
-    styles: { cinematic: "Cinématique", anime: "Anime", "pixar-3d": "Animation 3D", watercolor: "Aquarelle", comic: "Bande dessinée", claymation: "Pâte à modeler" },
+    styles: { cinematic: "Cinématique", realistic: "Réaliste", "semi-realistic-3d": "3D semi-réaliste", "pixar-3d": "Animation 3D", anime: "Anime", watercolor: "Aquarelle", comic: "Bande dessinée", claymation: "Pâte à modeler" },
     language: "Langue des dialogues",
     length: "Durée · {n}",
     inherited: "{style} · dialogues en {language}",

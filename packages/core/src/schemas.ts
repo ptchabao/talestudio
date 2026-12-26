@@ -20,7 +20,7 @@ export type EpisodeStatus = (typeof EPISODE_STATUSES)[number];
 
 export const TERMINAL_STATUSES: readonly EpisodeStatus[] = ["storyboard_ready", "completed", "failed", "canceled"];
 
-export const STYLES = ["cinematic", "anime", "pixar-3d", "watercolor", "comic", "claymation"] as const;
+export const STYLES = ["cinematic", "realistic", "semi-realistic-3d", "pixar-3d", "anime", "watercolor", "comic", "claymation"] as const;
 export type Style = (typeof STYLES)[number];
 
 /**
