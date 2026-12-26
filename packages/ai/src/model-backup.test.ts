@@ -70,6 +70,13 @@ describe("model outage", () => {
     expect(out.costUsd).toBeCloseTo(35.5 / 565);
   });
 
+  it("waits for the top-up when the wallet is empty, instead of failing the production", async () => {
+    status = Object.fromEntries(["main/image", LITE, FLASH, SEEDREAM, MINI].map((m) => [m, 402]));
+    setTimeout(() => (status = {}), 150);
+    expect((await draw()).provider).toBe("rodium:main/image");
+    expect(asked.length).toBeGreaterThan(5);
+  });
+
   it("stops calling a model that is down, then returns to it once it works again", async () => {
     status = { "main/image": 502 };
     await draw();
@@ -92,8 +99,8 @@ describe("model outage", () => {
 
   it("does not try backups when the main model works, or when the failure is not an outage", async () => {
     await draw();
-    status = { "main/image": 402 };
-    await expect(draw()).rejects.toThrow("402");
+    status = { "main/image": 400 };
+    await expect(draw()).rejects.toThrow("400");
     expect(models()).toEqual(["main/image", "main/image"]);
   });
 

@@ -316,7 +316,9 @@ async function withBackups<T>(step: string, { first, last }: Plan, run: (model: 
         const status = err instanceof RodiumError && err.code !== "timeout" ? err.status : 0;
         const busy = status === 429;
         const refused = status === 403 || status === 404;
-        if (!busy && !refused && status < 500) {
+        // Empty wallet: a cheaper model may still fit, otherwise wait for the top-up like for an outage.
+        const broke = status === 402;
+        if (!busy && !refused && !broke && status < 500) {
           resting.delete(model);
           throw err;
         }
