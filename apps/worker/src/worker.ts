@@ -1,5 +1,5 @@
-import { createActivities, TASK_QUEUE } from "@talestudio/pipeline";
-import { heartbeat } from "@temporalio/activity";
+import { cancellation, createActivities, TASK_QUEUE } from "@talestudio/pipeline";
+import { Context, heartbeat } from "@temporalio/activity";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { AsyncResource } from "node:async_hooks";
 import { createRequire } from "node:module";
@@ -13,7 +13,7 @@ function withHeartbeat<T extends object>(activities: T): T {
     const beat = AsyncResource.bind(() => heartbeat());
     const timer = setInterval(beat, 15_000);
     try {
-      return await fn(...args);
+      return await cancellation.run(Context.current().cancellationSignal, () => fn(...args));
     } finally {
       clearInterval(timer);
     }

@@ -10,7 +10,7 @@ export * from "./types";
 export { appendPart, enforceQuotes, ScriptRefusedError, splitSources } from "./anthropic";
 export { pickVoice, voiceKind } from "./elevenlabs";
 export { withFallback } from "./fallback";
-export { RodiumError } from "./rodium";
+export { cancellation, RodiumError } from "./rodium";
 export { keyframePrompt, characterPrompt, referencePrompt } from "./prompts";
 export { buildSrt, clipSrt } from "./subtitles";
 export { compressSpeech, cutClip, ffmpegAvailable, ffmpegBin, gradientFrame, probeDuration, renderEpisode, type RenderClip } from "./render";

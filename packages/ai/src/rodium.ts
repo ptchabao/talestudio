@@ -1,6 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { setTimeout as sleep } from "node:timers/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { sniffImage, type Character, type Format, type Shot, type Style } from "@talestudio/core";
 import type { ClaudeRoute } from "./anthropic";
 import { voiceKind, type VoiceKind } from "./elevenlabs";
@@ -26,16 +28,34 @@ const MODELS = {
 };
 
 /**
- * Tried in order while the main model is unavailable (comma-separated, empty = none). What fails is usually the
- * company Rodium buys from, not the model: Runware serves nano-banana, Grok, MiniMax and Seedance, so the first
- * backups are served by Google directly. gemini-3.1-flash-lite-image is nano-banana-2-lite under its own name.
+ * Backups, as "close,equivalents|last,resorts" (empty = none).
+ *   - equivalents look or sound like the main model: they also share the work when it limits requests per minute;
+ *   - last resorts change the look or the voice: used only when everything before them is down or out of daily quota.
+ * What fails is usually the company Rodium buys from, not the model (see each model's page): Runware serves
+ * nano-banana, Grok, MiniMax, Seedance and xAI TTS; Google serves Gemini and Veo; OpenAI its own. So every step has
+ * backups from different ones. All are priced below what the step is sold for: veo-3.1-fast and veo-3.1 are not.
  */
-const list = (value: string) => value.split(",").map((m) => m.trim()).filter(Boolean);
-const BACKUPS = {
-  image: list(process.env.RODIUM_IMAGE_BACKUP_MODELS ?? "google/gemini-3.1-flash-lite-image,google/gemini-3.1-flash-image,bytedance/seedream-5-0-pro"),
-  video: list(process.env.RODIUM_VIDEO_BACKUP_MODELS ?? "google/veo-3.1-lite,bytedance/seedance-1-0-pro"),
-  /** gpt-audio-mini has the same voices as gpt-4o-mini-tts, so the cast keeps its voices. */
-  speech: list(process.env.RODIUM_SPEECH_BACKUP_MODELS ?? "openai/gpt-audio-mini,xai/tts"),
+const plan = (main: string, value: string): Plan => {
+  const [equivalents = [], lastResorts = []] = value.split("|").map((part) => part.split(",").map((m) => m.trim()).filter(Boolean));
+  const first = [...new Set([main, ...equivalents])];
+  return { first, last: lastResorts.filter((m) => !first.includes(m)) };
+};
+interface Plan {
+  first: string[];
+  last: string[];
+}
+const PLANS = {
+  /** gemini-3.1-flash-lite-image is nano-banana-2-lite under its own name. */
+  image: plan(MODELS.image, process.env.RODIUM_IMAGE_BACKUP_MODELS ?? "google/gemini-3.1-flash-lite-image,google/gemini-3.1-flash-image|bytedance/seedream-5-0-pro,openai/gpt-image-1-mini"),
+  video: plan(MODELS.video, process.env.RODIUM_VIDEO_BACKUP_MODELS ?? "google/veo-3.1-lite|minimax/h3-max-turbo,bytedance/seedance-1-0-pro-fast"),
+  /** gpt-audio-mini has the same voices as gpt-4o-mini-tts. */
+  speech: plan(MODELS.speech, process.env.RODIUM_SPEECH_BACKUP_MODELS ?? "openai/gpt-audio-mini|google/gemini-2.5-flash-tts,google/gemini-2.5-pro-tts,xai/tts"),
+};
+
+/** The episode already speaks with this model: keep it, so that a character does not change voice between two lines. */
+const keeping = (p: Plan, provider?: string): Plan => {
+  const model = provider?.replace(/^rodium:/, "");
+  return model && p.last.includes(model) ? { first: [model], last: [...p.first, ...p.last.filter((m) => m !== model)] } : p;
 };
 
 /** 1 RODI = 1 XOF. XOF is pegged to the euro, so this only moves with EUR/USD. */
@@ -57,6 +77,9 @@ const SPEECH_RODI: Record<string, number> = {
   "openai/gpt-4o-mini-tts": 11.1,
   /** Token-billed: ~65 s of speech, 20 audio tokens per second at 15 767 / MTok, plus the text. */
   "openai/gpt-audio-mini": 25,
+  /** Token-billed: ~65 s of speech, 25 audio tokens per second at 7 669 and 15 337 / MTok, plus the text. */
+  "google/gemini-2.5-flash-tts": 13,
+  "google/gemini-2.5-pro-tts": 26,
   "minimax/speech-2-8": 78.9,
 };
 
@@ -64,6 +87,8 @@ const SPEECH_RODI: Record<string, number> = {
 const IMAGE_RODI: Record<string, number> = {
   "bytedance/seedream-5-0-lite": 27.6,
   "bytedance/seedream-5-0-pro": 35.5,
+  /** Token-billed at medium quality: ~1600 output tokens at 6 307 / MTok, plus the prompt and references. */
+  "openai/gpt-image-1-mini": 18,
   "google/nano-banana-2-lite": 26.5,
   "google/nano-banana-2": 54.4,
   "google/gemini-3.1-flash-image": 61,
@@ -222,8 +247,8 @@ async function references(urls: string[]): Promise<string[]> {
 }
 
 async function generate(prompt: string, size: string, images: string[]): Promise<GeneratedAsset> {
-  return withBackups("image", [MODELS.image, ...BACKUPS.image], async (model) => {
-    const out = await postJson<MediaOut>("/images/generations", { model, prompt, size, n: 1, ...(images.length ? { images } : {}) }, 3 * 60_000);
+  return withBackups("image", PLANS.image, async (model) => {
+    const out = await postJson<MediaOut>("/images/generations", { model, prompt, size, n: 1, ...(model.startsWith("openai/gpt-image") ? { quality: "medium" } : {}), ...(images.length ? { images } : {}) }, 3 * 60_000);
     return media(out, "image/png", usd(imageRodi(model)), `rodium:${model}`);
   });
 }
@@ -236,15 +261,18 @@ export class ProvidersDownError extends Error {
   }
 }
 
+/** Set by the worker around each activity, so that a canceled production stops waiting for its providers. */
+export const cancellation = new AsyncLocalStorage<AbortSignal>();
+
 /** In milliseconds. Exported so that tests can shorten them. */
 export const TIMING = {
   /** How long one image, clip or voice waits for its providers to come back or to accept more requests. */
-  maxWait: 60 * 60_000,
+  maxWait: 12 * 60 * 60_000,
   /** A model that is down rests this long, doubled at each new failure up to downMax; then one request checks it. */
   down: 20_000,
   downMax: 5 * 60_000,
-  /** Not allowed for this key or unknown: worth another look only much later. */
-  refused: 60 * 60_000,
+  /** Not allowed for this key or unknown: checked again from time to time, it may be switched back on. */
+  refused: 15 * 60_000,
   busy: 20_000,
   /** Asked to wait longer than this: a daily quota, not a limit per minute. */
   quota: 5 * 60_000,
@@ -261,17 +289,25 @@ export const resting = new Map<string, { until: number; failures: number; refuse
  * Any other failure (bad request, empty wallet) would be the same everywhere, and after our own timeout the model
  * may still finish and be billed: those are thrown at once.
  */
-async function withBackups<T>(step: string, models: string[], run: (model: string) => Promise<T>): Promise<T> {
-  const candidates = [...new Set(models)];
+async function withBackups<T>(step: string, { first, last }: Plan, run: (model: string) => Promise<T>): Promise<T> {
+  const all = [...first, ...last];
+  const signal = cancellation.getStore();
   // With a direct provider behind (see createProviders), it takes over at once instead of waiting.
   const directKey = step === "speech" ? process.env.ELEVENLABS_API_KEY : process.env.FAL_KEY;
   let deadline = Date.now() + (directKey ? 0 : TIMING.maxWait);
-  let last: unknown;
+  let error: unknown;
+  /** Only limited for a moment: worth waiting for, rather than changing the look or the voice. */
+  const busyNow = (model: string) => {
+    const h = resting.get(model);
+    return Boolean(h && h.until > Date.now() && !h.failures && !h.quota);
+  };
   for (;;) {
-    for (const model of candidates) {
+    for (const model of all) {
+      if (last.includes(model) && first.some(busyNow)) break;
       const health = resting.get(model);
       if (health && health.until > Date.now()) continue;
       if (health) health.until = Date.now() + TIMING.check;
+      signal?.throwIfAborted();
       try {
         const out = await run(model);
         resting.delete(model);
@@ -288,27 +324,29 @@ async function withBackups<T>(step: string, models: string[], run: (model: strin
         const rest = busy ? ((err as RodiumError).retryAfter ?? TIMING.busy / 1000) * 1000 : refused ? TIMING.refused : Math.min(TIMING.down * 2 ** (failures - 1), TIMING.downMax);
         resting.set(model, { until: Date.now() + rest, failures, refused, quota: busy && rest > TIMING.quota });
         console.warn(`[ai:${step}] ${model} rests ${Math.round(rest / 1000)}s: ${(err as Error).message.slice(0, 160)}`);
-        last = err;
+        error = err;
       }
     }
     // This key may use none of them: waiting would not help.
-    if (candidates.every((m) => resting.get(m)?.refused)) throw last ?? new RodiumError(403, "model_not_allowed", `This key may not use ${candidates.join(", ")}`);
+    if (all.every((m) => resting.get(m)?.refused)) throw error ?? new RodiumError(403, "model_not_allowed", `This key may not use ${all.join(", ")}`);
     // Daily quota used up (it resets at 00:00 UTC): that date is known, so wait for it. The other models are still
     // checked in the meantime, and the work goes on with the first one that is back.
-    const resets = candidates.map((m) => resting.get(m)).filter((h) => h?.quota).map((h) => h!.until);
+    const resets = all.map((m) => resting.get(m)).filter((h) => h?.quota).map((h) => h!.until);
     if (!directKey && resets.length) deadline = Math.max(deadline, Math.min(...resets) + TIMING.maxWait);
-    const delay = Math.max(0, Math.min(...candidates.map((m) => resting.get(m)?.until ?? 0)) - Date.now());
+    const waitFor = first.some(busyNow) ? first : all;
+    const delay = Math.max(0, Math.min(...waitFor.map((m) => resting.get(m)?.until ?? 0)) - Date.now());
     // Jitter: several images wait at the same time and must not all come back at once.
     const wait = delay + 10 + Math.random() * Math.min(5_000, delay);
-    if (Date.now() + wait > deadline) throw directKey && last ? last : new ProvidersDownError(step, last ?? "all models are resting");
-    await new Promise((done) => setTimeout(done, wait));
+    if (Date.now() + wait > deadline) throw directKey && error ? error : new ProvidersDownError(step, error ?? "all models are resting");
+    // A canceled production stops waiting: nothing may be generated, and billed, hours later.
+    await sleep(wait, undefined, { signal });
   }
 }
 
 export class RodiumVideoGenerator implements VideoGenerator {
   async animate(input: { imageUrl: string; prompt: string; durationSec: number; aspect: Format }): Promise<GeneratedAsset> {
     const image = dataUrl(await download(input.imageUrl));
-    return withBackups("video", [MODELS.video, ...BACKUPS.video], async (model) => {
+    return withBackups("video", PLANS.video, async (model) => {
       // Round up to a length the model renders: the renderer trims every clip to the shot length and keeps only the voice track.
       const { rodiPerSecond, durations, resolution } = videoSpec(model);
       const seconds = durations.find((s) => s >= input.durationSec) ?? durations.at(-1)!;
@@ -334,8 +372,11 @@ const VOICES: Record<VoiceKind, string> = {
   child: "shimmer",
 };
 
+const GEMINI_VOICES: Record<VoiceKind, string> = { narrator: "Charon", womanAdult: "Kore", womanYoung: "Aoede", manAdult: "Orus", manOld: "Algenib", child: "Leda" };
+
 async function textToSpeech(model: string, text: string, voice: string, style: string): Promise<Buffer> {
-  const body = { model, input: text, voice, response_format: "mp3", ...(model.startsWith("openai/") ? { instructions: style } : {}) };
+  // Gemini only makes WAV.
+  const body = { model, input: text, voice, response_format: model.startsWith("google/") ? "wav" : "mp3", ...(model.startsWith("openai/") ? { instructions: style } : {}) };
   const out = await post("/audio/speech", Buffer.from(JSON.stringify(body)), "application/json", 2 * 60_000);
   if (out.status >= 400) throw toError(out.status, out.body, out.retryAfter);
   return out.body;
@@ -372,13 +413,14 @@ async function readAloud(model: string, text: string, voice: string, style: stri
 }
 
 export class RodiumSpeechSynthesizer implements SpeechSynthesizer {
-  async speak(input: { text: string; voice: string; language: string; preset?: VoiceKind }): Promise<GeneratedAsset> {
-    const voice = VOICES[input.preset ?? voiceKind(input.voice)];
+  async speak(input: { text: string; voice: string; language: string; preset?: VoiceKind; keepProvider?: string }): Promise<GeneratedAsset> {
+    const kind = input.preset ?? voiceKind(input.voice);
     const style = `Speak in language "${input.language}". Voice: ${input.voice}.`;
-    return withBackups("speech", [MODELS.speech, ...BACKUPS.speech], async (model) => {
+    return withBackups("speech", keeping(PLANS.speech, input.keepProvider), async (model) => {
+      const voice = (model.startsWith("google/") ? GEMINI_VOICES : VOICES)[kind];
       const bytes = model.startsWith("openai/gpt-audio") ? await readAloud(model, input.text, voice, style) : await textToSpeech(model, input.text, voice, style);
       if (!bytes.byteLength) throw new Error(`rodium:${model} returned no audio`);
-      return { bytes: new Uint8Array(bytes), contentType: "audio/mpeg", costUsd: usd((input.text.length / 1000) * (SPEECH_RODI[model] ?? 80)), provider: `rodium:${model}` };
+      return { bytes: new Uint8Array(bytes), contentType: bytes.subarray(0, 4).toString("latin1") === "RIFF" ? "audio/wav" : "audio/mpeg", costUsd: usd((input.text.length / 1000) * (SPEECH_RODI[model] ?? 80)), provider: `rodium:${model}` };
     });
   }
 }

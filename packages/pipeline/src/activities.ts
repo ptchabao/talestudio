@@ -14,6 +14,7 @@ const EXT: Record<string, string> = {
   "image/webp": "webp",
   "video/mp4": "mp4",
   "audio/mpeg": "mp3",
+  "audio/wav": "wav",
 };
 
 /**
@@ -275,7 +276,8 @@ export function createActivities(providers: Providers = createProviders()) {
       const speaker = script.characters.find((c) => c.id === shot.speakerId);
       // A library character always speaks with its own voice.
       const library = speaker ? (await projectCast(ep.projectId)).find((c) => c.slug === speaker.id)?.character : undefined;
-      const out = await providers.speech.speak({ text: shot.line, voice: library?.voiceStyle || speaker?.voice || "narrator", language: ep.language, preset: library?.voiceKind });
+      const spoken = await db.query.asset.findFirst({ where: and(eq(schema.asset.episodeId, episodeId), eq(schema.asset.kind, "audio")), orderBy: asc(schema.asset.createdAt), columns: { provider: true } });
+      const out = await providers.speech.speak({ keepProvider: spoken?.provider, text: shot.line, voice: library?.voiceStyle || speaker?.voice || "narrator", language: ep.language, preset: library?.voiceKind });
       await saveAsset(ep, "audio", ref, out);
     },
 

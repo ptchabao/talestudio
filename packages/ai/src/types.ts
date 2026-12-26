@@ -73,7 +73,7 @@ export interface VideoGenerator {
 
 export interface SpeechSynthesizer {
   /** `preset` pins a library character's voice archetype instead of guessing it from the description. */
-  speak(input: { text: string; voice: string; language: string; preset?: VoiceKind }): Promise<GeneratedAsset>;
+  speak(input: { text: string; voice: string; language: string; preset?: VoiceKind; /** Provider that voiced the other lines of the episode. */ keepProvider?: string }): Promise<GeneratedAsset>;
 }
 
 export interface LipSyncer {
