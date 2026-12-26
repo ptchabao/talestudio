@@ -15,7 +15,7 @@ packages/
               workflows DAG par studio, validation, tri topologique, estimation avant exécution
   db/         Drizzle ORM + Postgres — schéma, migrations, ledger de TaleTokens atomique et idempotent
   ai/         Un adaptateur par étape : RodiumAI en priorité (Claude, image, vidéo, TTS, transcription),
-              repli sur Anthropic / fal.ai / ElevenLabs si Rodium échoue ; lip-sync sur fal ; FFmpeg (rendu)
+              repli sur Anthropic / fal.ai / ElevenLabs si Rodium échoue ; lip-sync sur fal (facultatif) ; FFmpeg (rendu)
               — chacun avec un mock déterministe gratuit
   pipeline/   Activités idempotentes + orchestrateur unique (partagé Temporal / runner inline de dev)
   storage/    S3 : raw/ (expire 7–14 j via tags lifecycle) vs final/ (conservé, servi par CDN)
@@ -156,14 +156,14 @@ le MP4 final n'est rendu qu'avec de vrais clips). Passer en réel étape par ét
 
 ```bash
 AI_SCRIPT=live RODIUM_API_KEY=...           # seulement le script en réel, via Rodium
-AI_PROVIDERS=live RODIUM_API_KEY=... FAL_KEY=...   # tout via Rodium, fal pour le lip-sync
+AI_PROVIDERS=live RODIUM_API_KEY=...               # tout via Rodium, sans lip-sync
 AI_PROVIDERS=live RODIUM_API_KEY=... FAL_KEY=... ELEVENLABS_API_KEY=... ANTHROPIC_API_KEY=...  # + repli complet
 ```
 
 Avec `RODIUM_API_KEY`, chaque étape passe d'abord par Rodium. Si Rodium ne répond pas, renvoie une erreur
 (5xx, maintenance, 429, timeout, fonctionnalité non relayée) ou un solde RODI insuffisant (402), l'appel est
 rejoué une fois sur le fournisseur direct, à condition que sa clé soit renseignée. Le lip-sync n'a pas
-d'équivalent sur Rodium et reste sur fal.
+d'équivalent sur Rodium : il passe par fal si `FAL_KEY` est renseignée, sinon la voix est simplement posée sur le clip.
 
 Port 5432 déjà pris ? `PG_PORT=5433` dans `.env` et ajustez `DATABASE_URL`.
 
@@ -185,6 +185,14 @@ n'atteint pas `localhost` : la page de retour `/api/payments/cinetpay/return` v�
   scale horizontal sur la profondeur de la task queue. Temporal Cloud via `TEMPORAL_API_KEY`.
 - **Stockage** : `infra/terraform/storage.tf` → `CDN_BASE_URL` = output `cdn_base_url`.
 - **DB** : Postgres managé (RDS Multi-AZ / Supabase) ; `DB_POOL_MAX` à ajuster par instance.
+
+### Kubero (studio.pokou.app)
+
+`KUBERO_PASSWORD=… python3 deploy/kubero/deploy.py` crée ou met à jour le pipeline `talestudio` : stockage S3
+(SeaweedFS), Temporal, PostgreSQL et l'application (web + worker dans un même pod). Kubero clone et construit la
+branche `deploy/studio` à chaque démarrage de pod : poussez la branche, puis redémarrez l'app `studio`.
+Les secrets générés sont dans `deploy/kubero/secrets.env` (ignoré par git) : à sauvegarder.
+CinetPay et Resend : ajoutez leurs clés dans ce fichier, puis relancez `deploy.py studio`.
 
 ## API
 

@@ -4,6 +4,7 @@ dist
 .turbo
 .env
 .env.local
+deploy/kubero/secrets.env
 *.log
 .DS_Store
 .tmp

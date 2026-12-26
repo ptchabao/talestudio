@@ -22,7 +22,7 @@ export { compressSpeech, cutClip, ffmpegAvailable, ffmpegBin, gradientFrame, pro
  *
  * Live steps run on Rodium when RODIUM_API_KEY is set, and fall back to the direct provider (Anthropic, fal,
  * ElevenLabs) only when Rodium fails and that provider's key is set. Without a Rodium key, direct providers only.
- * Lip-sync has no Rodium model and always runs on fal.
+ * Lip-sync has no Rodium model: it runs on fal when FAL_KEY is set and is skipped otherwise.
  */
 export function createProviders(env: NodeJS.ProcessEnv = process.env): Providers {
   const base = env.AI_PROVIDERS ?? "mock";
@@ -35,7 +35,8 @@ export function createProviders(env: NodeJS.ProcessEnv = process.env): Providers
     image: live("image") ? route("image", () => new RodiumImageGenerator(), () => new FalImageGenerator(), env.FAL_KEY) : new MockImageGenerator(),
     video: live("video") ? route("video", () => new RodiumVideoGenerator(), () => new FalVideoGenerator(), env.FAL_KEY) : new MockVideoGenerator(),
     speech: live("speech") ? route("speech", () => new RodiumSpeechSynthesizer(), () => new ElevenLabsSynthesizer(), env.ELEVENLABS_API_KEY) : new MockSpeechSynthesizer(),
-    lipsync: live("lipsync") ? new FalLipSyncer() : new MockLipSyncer(),
+    // Without a fal key everything stays on Rodium: clips keep their picture and the voice is laid over them.
+    lipsync: live("lipsync") && env.FAL_KEY ? new FalLipSyncer() : new MockLipSyncer(),
     transcriber: live("transcribe") ? route("transcribe", () => new RodiumTranscriber(), () => new FalTranscriber(), env.FAL_KEY) : new MockTranscriber(),
     highlights: live("highlights") ? claude("highlights", (r) => new ClaudeHighlightFinder(r)) : new MockHighlightFinder(),
     factCheck: live("factcheck") ? claude("factcheck", (r) => new ClaudeFactChecker(r)) : new MockFactChecker(),

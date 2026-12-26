@@ -5,12 +5,12 @@ import type { GeneratedAsset, ImageGenerator, LipSyncer, Transcriber, VideoGener
 
 /**
  * fal.ai is our GPU router (spec: "pay per second, no dedicated H100s at the start").
- * Model ids are env-overridable so we can swap Kling ↔ Runway ↔ Luma without a deploy.
+ * Model ids are env-overridable. The video input below fits MiniMax H3 and Kling models.
  */
 const MODELS = {
   image: process.env.FAL_IMAGE_MODEL ?? "fal-ai/flux/dev",
   consistentImage: process.env.FAL_CONSISTENT_IMAGE_MODEL ?? "fal-ai/flux-pulid",
-  video: process.env.FAL_VIDEO_MODEL ?? "fal-ai/kling-video/v2.1/standard/image-to-video",
+  video: process.env.FAL_VIDEO_MODEL ?? "minimax/h3-max-turbo/image-to-video",
   lipsync: process.env.FAL_LIPSYNC_MODEL ?? "fal-ai/sync-lipsync",
   whisper: process.env.FAL_WHISPER_MODEL ?? "fal-ai/whisper",
 };
@@ -75,13 +75,14 @@ const IMAGE_SIZES: Record<Format, string> = { "16:9": "landscape_16_9", "9:16": 
 
 export class FalVideoGenerator implements VideoGenerator {
   async animate(input: { imageUrl: string; prompt: string; durationSec: number; aspect: Format }): Promise<GeneratedAsset> {
+    const seconds = input.durationSec <= 5 ? 5 : 10;
     const out = await run<FalVideoOut>(MODELS.video, {
       image_url: input.imageUrl,
       prompt: input.prompt,
-      duration: input.durationSec <= 5 ? "5" : "10",
-      aspect_ratio: input.aspect,
+      // H3 follows the keyframe's ratio; the voice track is ours, so no generated soundtrack.
+      ...(MODELS.video.startsWith("minimax/h3") ? { duration: seconds, resolution: "768P", generate_audio: false } : { duration: String(seconds), aspect_ratio: input.aspect }),
     });
-    return { url: out.video.url, contentType: "video/mp4", costUsd: STEP_COSTS.videoClip.expected, provider: MODELS.video };
+    return { url: out.video.url, contentType: "video/mp4", costUsd: (seconds / 5) * STEP_COSTS.videoClip.expected, provider: MODELS.video };
   }
 }
 

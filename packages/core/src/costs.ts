@@ -14,18 +14,18 @@ export interface CostRange {
 export const STEP_COSTS = {
   /** Script + storyboard via Claude Opus 5.5 (~5k tokens in, ~8k out with thinking), per episode. */
   script: { low: 0.12, expected: 0.24, high: 0.4 },
-  /** Character / keyframe image, per image (Seedream 5.0 Lite, 26.5 RODI). */
-  image: { low: 0.04, expected: 0.047, high: 0.055 },
-  /** Image-to-video, per 5s clip (Seedance 1.0 Pro, 14.6 RODI/s). */
-  videoClip: { low: 0.1, expected: 0.13, high: 0.15 },
-  /** Text-to-speech, per 60s of narration (~150 words, gpt-4o-mini-tts). */
+  /** Character / keyframe image, per image (Seedream 5.0 Lite, 27.6 RODI). */
+  image: { low: 0.04, expected: 0.049, high: 0.055 },
+  /** Image-to-video, per 5s clip (Seedance 1.0 Pro at 480p, 15.2 RODI/s). */
+  videoClip: { low: 0.1, expected: 0.135, high: 0.155 },
+  /** Text-to-speech, per 60s of narration (~900 characters, ~11–12 RODI per 1,000 on gpt-4o-mini-tts or xAI TTS). */
   ttsPerMinute: { low: 0.01, expected: 0.02, high: 0.03 },
   /** Lip-sync, per spoken 5s clip. No Rodium model: always fal (Sync Labs). */
   lipSyncClip: { low: 0.05, expected: 0.075, high: 0.1 },
   /** FFmpeg render + subtitles, per episode. */
   render: { low: 0.02, expected: 0.03, high: 0.05 },
-  /** Speech-to-text per minute of recording (gpt-4o-transcribe-diarize, 4.6 RODI/min). */
-  transcribePerMinute: { low: 0.006, expected: 0.0081, high: 0.01 },
+  /** Speech-to-text per minute of recording (gpt-4o-transcribe-diarize, 4.8 RODI/min). */
+  transcribePerMinute: { low: 0.006, expected: 0.0085, high: 0.01 },
   /** Highlight detection: one Claude call — fixed part (thinking + answer, 3–8k output tokens)… */
   highlights: { low: 0.06, expected: 0.12, high: 0.22 },
   /** …plus the transcript it reads (~250 input tokens per minute of recording). */
@@ -38,13 +38,13 @@ export const STEP_COSTS = {
 
 /**
  * Degraded mode: the direct providers the pipeline falls back to when Rodium fails or runs out of balance
- * (Anthropic, fal Flux / Kling / Whisper, ElevenLabs). Rare, but plans must not lose money on it.
+ * (Anthropic, fal Flux / MiniMax H3 / Whisper, ElevenLabs). Rare, but plans must not lose money on it.
  */
 export const DIRECT_STEP_COSTS = {
   script: { low: 0.1, expected: 0.18, high: 0.3 },
   image: { low: 0.01, expected: 0.0125, high: 0.0167 },
-  /** Kling v2.1 standard on fal: $0.25–0.28 per 5s clip (fal model page, Nov 2026). */
-  videoClip: { low: 0.25, expected: 0.28, high: 0.3 },
+  /** MiniMax H3 Max Turbo on fal: $0.04/s at 768p (fal model page, Dec 2026); clips can run ~0.7s over. */
+  videoClip: { low: 0.2, expected: 0.2, high: 0.23 },
   ttsPerMinute: { low: 0.1, expected: 0.17, high: 0.25 },
   lipSyncClip: STEP_COSTS.lipSyncClip,
   render: STEP_COSTS.render,

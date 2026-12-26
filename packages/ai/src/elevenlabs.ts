@@ -11,6 +11,8 @@ const VOICES = {
   child: "jBpfuIE2acCO8z3wKNLl",
 } as const;
 
+const MODEL = process.env.ELEVENLABS_MODEL ?? "eleven_v4";
+
 export type VoiceKind = keyof typeof VOICES;
 
 /** Voice archetype from the script writer's free-text description; each TTS provider maps it to its own voices. */
@@ -34,13 +36,13 @@ export class ElevenLabsSynthesizer implements SpeechSynthesizer {
     const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`, {
       method: "POST",
       headers: { "xi-api-key": key, "content-type": "application/json" },
-      body: JSON.stringify({ text: input.text, model_id: "eleven_multilingual_v2", language_code: input.language }),
+      body: JSON.stringify({ text: input.text, model_id: MODEL, ...(MODEL === "eleven_multilingual_v2" ? {} : { language_code: input.language }) }),
     });
     if (!res.ok) throw new Error(`ElevenLabs ${res.status}: ${await res.text()}`);
     const bytes = new Uint8Array(await res.arrayBuffer());
     const words = input.text.split(/\s+/).length;
     // ~150 words per minute of speech.
     const costUsd = (words / 150) * STEP_COSTS.ttsPerMinute.expected;
-    return { bytes, contentType: "audio/mpeg", costUsd, provider: "elevenlabs:eleven_multilingual_v2" };
+    return { bytes, contentType: "audio/mpeg", costUsd, provider: `elevenlabs:${MODEL}` };
   }
 }

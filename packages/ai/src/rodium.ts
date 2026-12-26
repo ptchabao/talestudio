@@ -29,35 +29,47 @@ const MODELS = {
 const RODI_PER_USD = Number(process.env.RODI_PER_USD ?? 565);
 const usd = (rodi: number) => rodi / RODI_PER_USD;
 
-/** Catalogue tariffs in RODI (GET /v1/models, Nov 2026). Keep in sync with STEP_COSTS in @talestudio/core. */
+/** Catalogue tariffs in RODI (GET /v1/models, Dec 2026). Keep in sync with STEP_COSTS in @talestudio/core. */
 const RODI = {
   /** claude-opus-5-5, per MTok. */
-  claude: { input: 3025.8, output: 15129, cacheRead: 151.3, cacheWrite: 3782.3 },
+  claude: { input: 3153.4, output: 15767, cacheRead: 157.7, cacheWrite: 3941.8 },
   /** claude-sonnet-5-5, per MTok. */
-  claudeCheck: { input: 1512.9, output: 7564.5, cacheRead: 75.7, cacheWrite: 1891.2 },
-  speechPerMinute: 10,
-  transcribePerMinute: 4.6,
+  claudeCheck: { input: 1734.4, output: 8671.9, cacheRead: 86.8, cacheWrite: 2168 },
+  transcribePerMinute: 4.8,
 };
 
-/** Per image. Gemini 3.1 Flash Image is token-billed: ~1290 output tokens at 45 386.8 / MTok. */
+/** Per 1,000 characters. gpt-4o-mini-tts is token-billed: ~10 RODI per minute of speech, ~900 characters. */
+const SPEECH_RODI: Record<string, number> = {
+  "xai/tts": 11.9,
+  "openai/gpt-4o-mini-tts": 11.1,
+  "minimax/speech-2-8": 78.9,
+};
+
+/** Per image. Gemini 3.1 Flash Image is token-billed: ~1290 output tokens at 47 301 / MTok. */
 const IMAGE_RODI: Record<string, number> = {
-  "bytedance/seedream-5-0-lite": 26.5,
-  "bytedance/seedream-5-0-pro": 72.9,
-  "google/nano-banana-2": 52.2,
-  "google/gemini-3.1-flash-image": 58.5,
+  "bytedance/seedream-5-0-lite": 27.6,
+  "bytedance/seedream-5-0-pro": 35.5,
+  "google/nano-banana-2-lite": 26.5,
+  "google/nano-banana-2": 54.4,
+  "google/gemini-3.1-flash-image": 61,
 };
 
-/** Per second at the default resolution, and the clip lengths each family renders (rounded up to). */
-const VIDEO: Record<string, { rodiPerSecond: number; durations: number[] }> = {
-  "bytedance/seedance-1-0-pro": { rodiPerSecond: 14.6, durations: [5, 10] },
-  "bytedance/seedance-1-0-pro-fast": { rodiPerSecond: 11.1, durations: [5, 10] },
-  "minimax/hailuo-02": { rodiPerSecond: 42.4, durations: [6, 10] },
-  "google/veo-3.1-lite": { rodiPerSecond: 37.9, durations: [4, 6, 8] },
-  "google/veo-3.1-fast": { rodiPerSecond: 75.7, durations: [4, 6, 8] },
-  "openai/sora-2": { rodiPerSecond: 75.4, durations: [4, 8, 12] },
+/**
+ * Per second at the resolution requested (the gateway's default when none is given), and the clip lengths each
+ * family renders (rounded up to). Seedance 1.0 Pro has no 720p tier: 480p here, 1080p costs 76.5.
+ */
+const VIDEO: Record<string, { rodiPerSecond: number; durations: number[]; resolution?: string }> = {
+  "bytedance/seedance-1-0-pro": { rodiPerSecond: 15.2, durations: [5, 10] },
+  "bytedance/seedance-1-0-pro-fast": { rodiPerSecond: 11.6, durations: [5, 10], resolution: "720p" },
+  "xai/grok-imagine-video-1-5-lite": { rodiPerSecond: 23.7, durations: [5, 10], resolution: "720p" },
+  "minimax/h3-max-turbo": { rodiPerSecond: 31.6, durations: [5, 10] },
+  "minimax/hailuo-02": { rodiPerSecond: 44.2, durations: [6, 10] },
+  // Veo: rates without a soundtrack (generate_audio: false below).
+  "google/veo-3.1-lite": { rodiPerSecond: 23.7, durations: [4, 6, 8], resolution: "720p" },
+  "google/veo-3.1-fast": { rodiPerSecond: 63.1, durations: [4, 6, 8], resolution: "720p" },
 };
 const imageRodi = () => IMAGE_RODI[MODELS.image] ?? 50;
-const videoSpec = () => VIDEO[MODELS.video] ?? { rodiPerSecond: 75, durations: [5, 10] };
+const videoSpec = () => VIDEO[MODELS.video] ?? { rodiPerSecond: 75, durations: [5, 10], resolution: undefined };
 
 /** Every request body (base64 images included) must stay under 10 MiB, or the gateway returns 413. */
 const MAX_BODY = 10 * 1024 * 1024;
@@ -195,12 +207,12 @@ async function generate(prompt: string, size: string, images: string[]): Promise
 export class RodiumVideoGenerator implements VideoGenerator {
   async animate(input: { imageUrl: string; prompt: string; durationSec: number; aspect: Format }): Promise<GeneratedAsset> {
     // Round up to a length the model renders: the renderer trims every clip to the shot length and keeps only the voice track.
-    const { rodiPerSecond, durations } = videoSpec();
+    const { rodiPerSecond, durations, resolution } = videoSpec();
     const seconds = durations.find((s) => s >= input.durationSec) ?? durations.at(-1)!;
     const veo = MODELS.video.startsWith("google/veo");
     const out = await postJson<MediaOut>(
       "/videos/generations",
-      { model: MODELS.video, prompt: input.prompt, image: dataUrl(await download(input.imageUrl)), duration_seconds: seconds, aspect_ratio: input.aspect, ...(veo ? { resize_mode: "crop" } : {}) },
+      { model: MODELS.video, prompt: input.prompt, image: dataUrl(await download(input.imageUrl)), duration_seconds: seconds, aspect_ratio: input.aspect, ...(resolution ? { resolution } : {}), ...(veo ? { resize_mode: "crop", generate_audio: false } : {}) },
       // The call is synchronous: Rodium documents up to ~10 minutes.
       12 * 60_000,
     );
@@ -208,7 +220,7 @@ export class RodiumVideoGenerator implements VideoGenerator {
   }
 }
 
-/** OpenAI TTS voices per archetype; the free-text description also goes in as speaking instructions. */
+/** OpenAI voice names per archetype (Rodium maps them to native voices on xAI and Qwen); OpenAI models also take instructions. */
 const VOICES: Record<VoiceKind, string> = {
   narrator: "onyx",
   womanAdult: "coral",
@@ -220,17 +232,16 @@ const VOICES: Record<VoiceKind, string> = {
 
 export class RodiumSpeechSynthesizer implements SpeechSynthesizer {
   async speak(input: { text: string; voice: string; language: string; preset?: VoiceKind }): Promise<GeneratedAsset> {
+    const instructions = MODELS.speech.startsWith("openai/") ? { instructions: `Speak in language "${input.language}". Voice: ${input.voice}.` } : {};
     const res = await post(
       "/audio/speech",
-      Buffer.from(JSON.stringify({ model: MODELS.speech, input: input.text, voice: VOICES[input.preset ?? voiceKind(input.voice)], response_format: "mp3", instructions: `Speak in language "${input.language}". Voice: ${input.voice}.` })),
+      Buffer.from(JSON.stringify({ model: MODELS.speech, input: input.text, voice: VOICES[input.preset ?? voiceKind(input.voice)], response_format: "mp3", ...instructions })),
       "application/json",
       2 * 60_000,
     );
     if (res.status >= 400) throw toError(res.status, res.body);
     if (!res.body.byteLength) throw new Error(`rodium:${MODELS.speech} returned no audio`);
-    const words = input.text.split(/\s+/).length;
-    // ~150 words per minute of speech.
-    return { bytes: new Uint8Array(res.body), contentType: "audio/mpeg", costUsd: usd((words / 150) * RODI.speechPerMinute), provider: `rodium:${MODELS.speech}` };
+    return { bytes: new Uint8Array(res.body), contentType: "audio/mpeg", costUsd: usd((input.text.length / 1000) * (SPEECH_RODI[MODELS.speech] ?? 80)), provider: `rodium:${MODELS.speech}` };
   }
 }
 

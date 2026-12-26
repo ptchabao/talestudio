@@ -307,7 +307,8 @@ export function createActivities(providers: Providers = createProviders()) {
         if (!video) throw new Error(`no clip for shot ${shot.index}`);
         // ffmpeg can't decode SVG (fallback mock frames when ffmpeg was missing): preview-only production.
         if (video.contentType === "image/svg+xml") return;
-        const audio = shot.speakerId ? null : await findAsset(episodeId, "audio", ref); // lip-synced clips already carry audio
+        // Always mix the voice asset: the renderer drops the clip's own track, and lip-sync keeps the voice timing.
+        const audio = await findAsset(episodeId, "audio", ref);
         const voice = audio ? await getObjectBytes(audio.storageKey) : undefined;
         clips.push({
           kind: video.contentType.startsWith("video/") ? "video" : "image",
