@@ -3,8 +3,8 @@
 
   KUBERO_PASSWORD=… python3 deploy/kubero/deploy.py [storage|temporal|studio …]
 
-Secrets live in deploy/kubero/secrets.env (gitignored, generated on first run); RODIUM_API_KEY is read from the
-root .env. Re-running updates the existing apps. Every pod start clones and builds BRANCH.
+Secrets live in deploy/kubero/secrets.env (gitignored, generated on first run) except RODIUM_API_KEY, the
+production key, to add there by hand. Re-running updates the existing apps. Every pod start clones and builds BRANCH.
 """
 import json, os, pathlib, secrets, sys, time, urllib.error, urllib.request
 
@@ -102,14 +102,14 @@ def apps(s):
         "studio-temporal", "temporalio/auto-setup:1.29.1", 7233, "exec /etc/temporal/entrypoint.sh autosetup",
         env={"DB": "postgres12", "DB_PORT": "5432", "POSTGRES_USER": "postgres", "POSTGRES_PWD": s["POSTGRES_ADMIN_PASSWORD"], "POSTGRES_SEEDS": "studio-postgres"},
     )
-    rodium = read_env(HERE.parent.parent / ".env").get("RODIUM_API_KEY") or sys.exit("RODIUM_API_KEY missing from .env")
+    rodium = s.get("RODIUM_API_KEY") or sys.exit("RODIUM_API_KEY (production key) missing from deploy/kubero/secrets.env")
     env = {
         "NEXT_PUBLIC_APP_URL": f"https://{HOST}", "BETTER_AUTH_URL": f"https://{HOST}", "BETTER_AUTH_SECRET": s["BETTER_AUTH_SECRET"],
         "DATABASE_URL": f"postgres://talestudio:{s['POSTGRES_PASSWORD']}@studio-postgres:5432/talestudio",
         "S3_BUCKET": "talestudio", "S3_REGION": "us-east-1", "S3_ENDPOINT": f"https://{S3_HOST}",
         "S3_ACCESS_KEY_ID": s["S3_ACCESS_KEY_ID"], "S3_SECRET_ACCESS_KEY": s["S3_SECRET_ACCESS_KEY"],
         "TEMPORAL_ADDRESS": "studio-temporal-kuberoapp:80", "TEMPORAL_NAMESPACE": "default", "TEMPORAL_TASK_QUEUE": "episodes", "WORKER_ACTIVITY_CONCURRENCY": "8",
-        # Every AI call goes to Rodium: no direct provider key is set. These models are allowed on the current key.
+        # Every AI call goes to Rodium: no direct provider key is set. The key must be allowed to use these models.
         "AI_PROVIDERS": "live", "RODIUM_API_KEY": rodium, "RODI_PER_USD": "565",
         "RODIUM_SCRIPT_MODEL": "anthropic/claude-opus-5-5", "RODIUM_CHECK_MODEL": "anthropic/claude-sonnet-5-5",
         "RODIUM_IMAGE_MODEL": "google/nano-banana-2-lite", "RODIUM_VIDEO_MODEL": "xai/grok-imagine-video-1-5-lite",
