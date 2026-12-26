@@ -7,8 +7,6 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]);
 let server: Server;
 let base: string;
 let status: Record<string, number> = {};
-/** Number of requests to refuse with a 429 first. */
-let throttled = 0;
 const asked: Record<string, unknown>[] = [];
 let rodium: typeof import("./rodium");
 
@@ -19,7 +17,7 @@ beforeAll(async () => {
     req.on("data", (c) => (body += c)).on("end", () => {
       const json = JSON.parse(body) as { model: string };
       asked.push(json);
-      const code = throttled-- > 0 ? 429 : (status[json.model] ?? 200);
+      const code = status[json.model] ?? 200;
       res.writeHead(code, { "content-type": "application/json", ...(code === 429 ? { "retry-after": "0.05" } : {}) });
       const data = req.url!.includes("videos") ? { url: "https://x/v.mp4" } : { b64_json: JPEG.toString("base64") };
       res.end(JSON.stringify(code === 200 ? { data: [data] } : { error: { code: "provider_unavailable" } }));
@@ -43,20 +41,45 @@ afterAll(() => {
 beforeEach(() => {
   asked.length = 0;
   status = {};
-  throttled = 0;
+  rodium.resting.clear();
+  Object.assign(rodium.TIMING, { maxWait: 5_000, down: 300, downMax: 300, busy: 100, check: 100 });
 });
 
+const LITE = "google/gemini-3.1-flash-lite-image";
+const FLASH = "google/gemini-3.1-flash-image";
+const SEEDREAM = "bytedance/seedream-5-0-pro";
 const models = () => asked.map((a) => a.model);
 const draw = () => new rodium.RodiumImageGenerator().variant({ prompt: "p", refs: [], aspect: "portrait" });
 const animate = () => new rodium.RodiumVideoGenerator().animate({ imageUrl: `${base}/i.jpg`, prompt: "p", durationSec: 5, aspect: "16:9" });
+const net = (tokens: number) => tokens * 0.01 * (1 - PAYMENT_FEE);
 
 describe("model outage", () => {
   it("goes through the image backups in order, at the cost and type of what was really made", async () => {
-    status = { "main/image": 502, "google/gemini-3.1-flash-lite-image": 403 };
+    status = { "main/image": 502, [LITE]: 403, [FLASH]: 502 };
     const out = await draw();
-    expect(models()).toEqual(["main/image", "google/gemini-3.1-flash-lite-image", "bytedance/seedream-5-0-pro"]);
-    expect(out).toMatchObject({ provider: "rodium:bytedance/seedream-5-0-pro", contentType: "image/jpeg" });
+    expect(models()).toEqual(["main/image", LITE, FLASH, SEEDREAM]);
+    expect(out).toMatchObject({ provider: `rodium:${SEEDREAM}`, contentType: "image/jpeg" });
     expect(out.costUsd).toBeCloseTo(35.5 / 565);
+  });
+
+  it("stops calling a model that is down, then returns to it once it works again", async () => {
+    status = { "main/image": 502 };
+    await draw();
+    await draw();
+    await draw();
+    expect(models()).toEqual(["main/image", LITE, LITE, LITE]);
+    status = {};
+    await new Promise((done) => setTimeout(done, 350));
+    await draw();
+    await draw();
+    expect(models().slice(4)).toEqual(["main/image", "main/image"]);
+  });
+
+  it("shares the work with the next model when one limits requests per minute", async () => {
+    status = { "main/image": 502, [LITE]: 429 };
+    const out = await draw();
+    expect(out.provider).toBe(`rodium:${FLASH}`);
+    expect(out.costUsd).toBeLessThan(net(TOKEN_COSTS.storyboardPerShot));
   });
 
   it("does not try backups when the main model works, or when the failure is not an outage", async () => {
@@ -66,23 +89,25 @@ describe("model outage", () => {
     expect(models()).toEqual(["main/image", "main/image"]);
   });
 
-  it("fails with the last error when everything is down", async () => {
-    status = { "main/image": 502, "google/gemini-3.1-flash-lite-image": 502, "bytedance/seedream-5-0-pro": 503 };
-    await expect(draw()).rejects.toThrow("503");
+  it("survives a total outage: several images wait, and all succeed when a provider comes back", async () => {
+    status = { "main/image": 502, [LITE]: 502, [FLASH]: 502, [SEEDREAM]: 503 };
+    setTimeout(() => (status = { "main/image": 502 }), 500);
+    const out = await Promise.all([draw(), draw(), draw(), draw()]);
+    expect(out).toHaveLength(4);
+    expect(asked.length).toBeLessThan(40);
   });
 
-  it("waits for its turn when the only model left limits requests per minute", async () => {
-    const google = "google/gemini-3.1-flash-lite-image";
-    throttled = 4; // all three models once, then the first one again
-    await expect(draw()).resolves.toMatchObject({ provider: `rodium:${google}` });
-    expect(models()).toEqual(["main/image", google, "bytedance/seedream-5-0-pro", "main/image", google]);
+  it("gives up with an error that is not retried when nothing comes back in time", async () => {
+    status = { "main/image": 502, [LITE]: 502, [FLASH]: 502, [SEEDREAM]: 503 };
+    rodium.TIMING.maxWait = 400;
+    await expect(draw()).rejects.toMatchObject({ name: "ProvidersDownError" });
   });
 
-  it("does not wait for models that are down", async () => {
-    status = { "main/image": 502, "google/gemini-3.1-flash-lite-image": 429, "bytedance/seedream-5-0-pro": 502 };
-    setTimeout(() => delete status["google/gemini-3.1-flash-lite-image"], 200);
-    await draw();
-    expect(models().filter((m) => m !== "google/gemini-3.1-flash-lite-image")).toEqual(["main/image", "bytedance/seedream-5-0-pro"]);
+  it("does not wait when the key may use none of the models", async () => {
+    status = { "main/image": 403, [LITE]: 403, [FLASH]: 404, [SEEDREAM]: 403 };
+    await expect(draw()).rejects.toThrow("403");
+    await expect(draw()).rejects.toThrow("may not use");
+    expect(asked).toHaveLength(4);
   });
 
   it("sends the video backup its own settings and still sells the clip above cost", async () => {
@@ -91,6 +116,6 @@ describe("model outage", () => {
     expect(asked[0]).toMatchObject({ duration_seconds: 5 });
     expect(asked[0]).not.toHaveProperty("generate_audio");
     expect(asked[1]).toMatchObject({ model: "google/veo-3.1-lite", duration_seconds: 6, generate_audio: false, resolution: "720p" });
-    expect(out.costUsd).toBeLessThan(TOKEN_COSTS.videoClip * 0.01 * (1 - PAYMENT_FEE));
+    expect(out.costUsd).toBeLessThan(net(TOKEN_COSTS.videoClip));
   });
 });

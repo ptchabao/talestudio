@@ -14,4 +14,4 @@ export class PlanLimitError extends NonRetryableError {
     this.name = "PlanLimitError";
   }
 }
-export const NON_RETRYABLE_ERROR_NAMES = ["NonRetryableError", "PlanLimitError", "InsufficientCreditsError", "ScriptRefusedError"];
+export const NON_RETRYABLE_ERROR_NAMES = ["NonRetryableError", "PlanLimitError", "InsufficientCreditsError", "ScriptRefusedError", "ProvidersDownError"];

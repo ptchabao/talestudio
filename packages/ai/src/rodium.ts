@@ -32,8 +32,8 @@ const MODELS = {
  */
 const list = (value: string) => value.split(",").map((m) => m.trim()).filter(Boolean);
 const BACKUPS = {
-  image: list(process.env.RODIUM_IMAGE_BACKUP_MODELS ?? "google/gemini-3.1-flash-lite-image,bytedance/seedream-5-0-pro"),
-  video: list(process.env.RODIUM_VIDEO_BACKUP_MODELS ?? "google/veo-3.1-lite"),
+  image: list(process.env.RODIUM_IMAGE_BACKUP_MODELS ?? "google/gemini-3.1-flash-lite-image,google/gemini-3.1-flash-image,bytedance/seedream-5-0-pro"),
+  video: list(process.env.RODIUM_VIDEO_BACKUP_MODELS ?? "google/veo-3.1-lite,bytedance/seedance-1-0-pro"),
 };
 
 /** 1 RODI = 1 XOF. XOF is pegged to the euro, so this only moves with EUR/USD. */
@@ -173,7 +173,7 @@ export function rodiumClaude(model: "script" | "check" = "script"): ClaudeRoute 
   const id = model === "check" ? MODELS.check : MODELS.script;
   return {
     // One SDK retry, then let withFallback move to the direct API instead of retrying here.
-    client: new Anthropic({ apiKey: apiKey(), baseURL: BASE_URL, maxRetries: 1 }),
+    client: new Anthropic({ apiKey: apiKey(), baseURL: BASE_URL, maxRetries: 5 }),
     model: id,
     provider: `rodium:${id}`,
     serverFallback: false,
@@ -224,42 +224,74 @@ async function generate(prompt: string, size: string, images: string[]): Promise
   });
 }
 
-/** How long one image or clip may wait for its turn when the providers limit the number of requests per minute. */
-const MAX_THROTTLED_MS = 20 * 60_000;
+/** Every model of a step stayed down or busy for TIMING.maxWait. Retrying at once is pointless: the customer is refunded and can relaunch. */
+export class ProvidersDownError extends Error {
+  constructor(step: string, cause: unknown) {
+    super(`No ${step} model answered for ${TIMING.maxWait / 60_000} minutes: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "ProvidersDownError";
+  }
+}
+
+/** In milliseconds. Exported so that tests can shorten them. */
+export const TIMING = {
+  /** How long one image, clip or voice waits for its providers to come back or to accept more requests. */
+  maxWait: 60 * 60_000,
+  /** A model that is down rests this long, doubled at each new failure up to downMax; then one request checks it. */
+  down: 20_000,
+  downMax: 5 * 60_000,
+  /** Not allowed for this key or unknown: worth another look only much later. */
+  refused: 60 * 60_000,
+  busy: 20_000,
+  /** While one request checks a model, the others leave it alone. */
+  check: 15_000,
+};
+
+/** Models to leave alone for now. Shared by every image and clip of this process, forgotten at the first success. */
+export const resting = new Map<string, { until: number; failures: number; refused: boolean }>();
 
 /**
- * Next model when one is down, busy, or not allowed for this key. When only busy ones are left, wait the delay the
- * gateway asks for and try them again. Anything else (bad request, empty wallet) would fail the same way, and after
- * our own timeout the first model may still finish and be billed.
+ * Runs on the first model that is not resting. One that is down, refused or busy (429: for the delay the gateway
+ * asks) rests, and the next one takes over; when all of them rest, wait for the first to be ready again.
+ * Any other failure (bad request, empty wallet) would be the same everywhere, and after our own timeout the model
+ * may still finish and be billed: those are thrown at once.
  */
 async function withBackups<T>(step: string, models: string[], run: (model: string) => Promise<T>): Promise<T> {
-  const deadline = Date.now() + MAX_THROTTLED_MS;
-  let candidates = [...new Set(models)];
+  const candidates = [...new Set(models)];
+  // With a direct provider behind (see createProviders), it takes over at once instead of waiting.
+  const directKey = step === "speech" ? process.env.ELEVENLABS_API_KEY : process.env.FAL_KEY;
+  const deadline = Date.now() + (directKey ? 0 : TIMING.maxWait);
+  let last: unknown;
   for (;;) {
-    const busy: string[] = [];
-    let wait = 0;
-    let last: unknown;
     for (const model of candidates) {
+      const health = resting.get(model);
+      if (health && health.until > Date.now()) continue;
+      if (health) health.until = Date.now() + TIMING.check;
       try {
-        return await run(model);
+        const out = await run(model);
+        resting.delete(model);
+        return out;
       } catch (err) {
-        const throttled = err instanceof RodiumError && err.status === 429;
-        const unavailable = err instanceof RodiumError && err.code !== "timeout" && (err.status >= 500 || err.status === 403 || err.status === 404);
-        if (!throttled && !unavailable) throw err;
-        if (throttled) {
-          busy.push(model);
-          const asked = Math.min(err.retryAfter ?? 20, 120) * 1000;
-          wait = wait ? Math.min(wait, asked) : asked;
+        const status = err instanceof RodiumError && err.code !== "timeout" ? err.status : 0;
+        const busy = status === 429;
+        const refused = status === 403 || status === 404;
+        if (!busy && !refused && status < 500) {
+          resting.delete(model);
+          throw err;
         }
-        console.warn(`[ai:${step}] ${model} ${throttled ? "busy" : "unavailable"}: ${err.message.slice(0, 200)}`);
+        const failures = busy ? 0 : (health?.failures ?? 0) + 1;
+        const rest = busy ? Math.min((err as RodiumError).retryAfter ?? TIMING.busy / 1000, 120) * 1000 : refused ? TIMING.refused : Math.min(TIMING.down * 2 ** (failures - 1), TIMING.downMax);
+        resting.set(model, { until: Date.now() + rest, failures, refused });
+        console.warn(`[ai:${step}] ${model} rests ${Math.round(rest / 1000)}s: ${(err as Error).message.slice(0, 160)}`);
         last = err;
       }
     }
+    // This key may use none of them: waiting would not help.
+    if (candidates.every((m) => resting.get(m)?.refused)) throw last ?? new RodiumError(403, "model_not_allowed", `This key may not use ${candidates.join(", ")}`);
+    const delay = Math.max(0, Math.min(...candidates.map((m) => resting.get(m)?.until ?? 0)) - Date.now());
     // Jitter: several images wait at the same time and must not all come back at once.
-    wait *= 1 + Math.random();
-    if (!busy.length || Date.now() + wait > deadline) throw last;
+    const wait = delay + 10 + Math.random() * Math.min(5_000, delay);
+    if (Date.now() + wait > deadline) throw directKey && last ? last : new ProvidersDownError(step, last ?? "all models are resting");
     await new Promise((done) => setTimeout(done, wait));
-    candidates = busy;
   }
 }
 

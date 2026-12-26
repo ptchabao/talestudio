@@ -3,7 +3,7 @@ import type { Activities } from "@talestudio/pipeline";
 import { runCharacterJob, runRedraw, runStage } from "@talestudio/pipeline/orchestrate";
 import { CancellationScope, isCancellation, proxyActivities } from "@temporalio/workflow";
 
-const NON_RETRYABLE = ["NonRetryableError", "PlanLimitError", "InsufficientCreditsError", "ScriptRefusedError"];
+const NON_RETRYABLE = ["NonRetryableError", "PlanLimitError", "InsufficientCreditsError", "ScriptRefusedError", "ProvidersDownError"];
 
 /** Cheap bookkeeping activities: fast timeout, many retries. */
 const bookkeeping = proxyActivities<Activities>({
