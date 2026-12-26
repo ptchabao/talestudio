@@ -82,23 +82,36 @@ function usageCost(u: { input_tokens: number; output_tokens: number; cache_creat
   return (u.input_tokens * p.input + (u.cache_creation_input_tokens ?? 0) * p.cacheWrite + (u.cache_read_input_tokens ?? 0) * p.cacheRead + u.output_tokens * p.output) / 1_000_000;
 }
 
+/** The JSON object of an answer: gateways that do not enforce the output format may wrap it in a Markdown block or a sentence. */
+export function extractJson(text: string): unknown {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error(`No JSON in the answer: ${text.slice(0, 200)}`);
+  return JSON.parse(text.slice(start, end + 1));
+}
+
 /** Shared structured call. On the direct route, refusals are retried server-side on a fallback model. */
 async function structured<T extends z.ZodType>(route: ClaudeRoute, system: string, user: string | Anthropic.Beta.BetaContentBlockParam[], schema: T, effort: "low" | "medium" | "high") {
-  const response = await route.client.beta.messages.parse({
+  const format = betaZodOutputFormat(schema);
+  // The Anthropic API enforces the format; a gateway may ignore it, so the schema is also spelled out there.
+  const rules = route.serverFallback ? "" : `\n\nAnswer with a single JSON object and nothing else: no Markdown, no comment. It must match this JSON schema:\n${JSON.stringify(format.schema)}`;
+  // create, not parse: the SDK's parser rejects anything around the JSON.
+  const response = await route.client.beta.messages.create({
     model: route.model,
     ...(route.serverFallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
     max_tokens: 16000,
     thinking: { type: "adaptive" },
-    output_config: { effort, format: betaZodOutputFormat(schema) },
-    system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
+    output_config: { effort, format },
+    system: [{ type: "text", text: system + rules, cache_control: { type: "ephemeral" } }],
     messages: [{ role: "user", content: user }],
   });
   if (response.stop_reason === "refusal") {
     // Without server-side fallback, the direct route (which has it) may still get an answer.
     throw new ScriptRefusedError(response.stop_details?.explanation ?? "The premise was declined by the model.", !route.serverFallback);
   }
-  if (!response.parsed_output) throw new Error(`No structured output (stop_reason=${response.stop_reason})`);
-  return { data: response.parsed_output as z.infer<T>, costUsd: usageCost(response.usage, route.prices) };
+  if (response.stop_reason === "max_tokens") throw new Error("The answer was cut off (stop_reason=max_tokens)");
+  const text = response.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+  return { data: schema.parse(extractJson(text)) as z.infer<T>, costUsd: usageCost(response.usage, route.prices) };
 }
 
 const IDENTITY_SYSTEM_PROMPT = `You check visual identity for an animation studio. You compare a reference image of a fictional character with a newly generated image and decide whether they show the same character.

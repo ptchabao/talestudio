@@ -1,6 +1,6 @@
 import type { Script } from "@talestudio/core";
 import { describe, expect, it } from "vitest";
-import { ClaudeScriptWriter, type ClaudeRoute } from "./anthropic";
+import { ClaudeScriptWriter, extractJson, type ClaudeRoute } from "./anthropic";
 import type { ScriptRequest } from "./types";
 
 const req: ScriptRequest = {
@@ -16,7 +16,7 @@ const req: ScriptRequest = {
 
 /** Fake Claude: answers with the number of shots asked for, always numbered from 0, re-describing the cast each time. */
 function fakeRoute(prompts: string[], missing = 0): ClaudeRoute {
-  const parse = async (body: { messages: { content: string }[] }) => {
+  const create = async (body: { messages: { content: string }[] }) => {
     const prompt = body.messages[0]!.content;
     const n = Number(/Write exactly (\d+) shots/.exec(prompt)![1]) - missing;
     const part = prompts.push(prompt);
@@ -26,9 +26,9 @@ function fakeRoute(prompts: string[], missing = 0): ClaudeRoute {
       characters: cast,
       shots: Array.from({ length: n }, (_, index) => ({ index, durationSec: 5, camera: "static", visual: "v", characterIds: ["awa"], speakerId: "awa", line: `line ${part}.${index}`, caption: `caption ${part}.${index}` })),
     };
-    return { stop_reason: "end_turn", parsed_output: parsed, usage: { input_tokens: 1000, output_tokens: 1000 } };
+    return { stop_reason: "end_turn", content: [{ type: "text", text: "```json\n" + JSON.stringify(parsed, null, 2) + "\n```" }], usage: { input_tokens: 1000, output_tokens: 1000 } };
   };
-  return { client: { beta: { messages: { parse } } } as never, model: "m", provider: "p", serverFallback: false, prices: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } };
+  return { client: { beta: { messages: { create } } } as never, model: "m", provider: "p", serverFallback: false, prices: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } };
 }
 
 describe("long scripts", () => {
@@ -53,5 +53,16 @@ describe("long scripts", () => {
 
   it("fails rather than leaving a gap when a part comes back short", async () => {
     await expect(new ClaudeScriptWriter(fakeRoute([], 5)).write(req)).rejects.toThrow("31 shots instead of 36");
+  });
+});
+
+describe("answers from a gateway that does not enforce the output format", () => {
+  it("reads the JSON alone, in a Markdown block, or after a sentence", () => {
+    const json = '{"line":"Il dit : ```{ok}```","n":1}';
+    for (const text of [json, "```json\n" + json + "\n```", "Here is the script:\n```\n" + json + "\n```\n"]) expect(extractJson(text)).toEqual(JSON.parse(json));
+  });
+  it("refuses an answer without JSON or cut in the middle", () => {
+    expect(() => extractJson("Sorry")).toThrow("No JSON");
+    expect(() => extractJson('```json\n{"a": {"b": 1}, "c": "')).toThrow();
   });
 });
