@@ -13,6 +13,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { CharacterForm } from "./character-form";
+import { ImportImageButton } from "./character-import";
 
 type Ref = CharacterView["references"][number];
 
@@ -97,17 +98,17 @@ export function CharacterProfile({ initial, canEdit }: { initial: CharacterView;
         {v.busy && <p role="status" className="inline-flex items-center gap-2 rounded-lg bg-muted px-4 py-3 text-sm"><Loader2 className="size-4 animate-spin" />{c.generating}</p>}
         {!v.busy && lastJob?.status === "failed" && <p className="rounded-lg border px-4 py-3 text-sm text-muted-foreground">{fmt(c.jobFailed, { error: lastJob.error ?? "" })}</p>}
 
-        <Section title={c.sections.faces} hint={c.facesHint} action={canEdit && !locked && <Button size="sm" disabled={busy || v.busy} onClick={() => generate("candidates")}>{fmt(c.generateFaces, { n: TOKEN_COSTS.characterCandidates })}</Button>}>
+        <Section title={c.sections.faces} hint={c.facesHint} action={canEdit && !locked && <div className="flex flex-wrap gap-2"><ImportImageButton characterId={v.id} kind="face" disabled={busy || v.busy} onDone={refresh} onError={setNotice} /><Button size="sm" disabled={busy || v.busy} onClick={() => generate("candidates")}>{fmt(c.generateFaces, { n: TOKEN_COSTS.characterCandidates })}</Button></div>}>
           {candidates.length > 0 && (
             <RefGrid refs={candidates} render={(r) => canEdit && !locked && <Button size="sm" variant="outline" disabled={busy} onClick={() => ref(r, { master: true })}><Check /> {c.chooseMaster}</Button>} />
           )}
         </Section>
 
-        <Section title={c.sections.pack} hint={c.packHint} action={canEdit && <Button size="sm" disabled={busy || v.busy || !v.masterUrl} onClick={() => generate("pack")}>{fmt(c.generatePack, { n: TOKEN_COSTS.identityPack })}</Button>}>
+        <Section title={c.sections.pack} hint={c.packHint} action={canEdit && <div className="flex flex-wrap gap-2"><ImportImageButton characterId={v.id} kind="angle" disabled={busy || v.busy} onDone={refresh} onError={setNotice} /><Button size="sm" disabled={busy || v.busy || !v.masterUrl} onClick={() => generate("pack")}>{fmt(c.generatePack, { n: TOKEN_COSTS.identityPack })}</Button></div>}>
           {pack.length > 0 && <RefGrid refs={pack} render={(r) => canEdit && <RefActions r={r} busy={busy} onToggle={() => ref(r, { approved: !r.approved })} onDelete={() => call(`/api/characters/${v.id}/references/${r.id}`, "DELETE")} />} />}
         </Section>
 
-        <Section title={c.sections.library}>
+        <Section title={c.sections.library} action={canEdit && <ImportImageButton characterId={v.id} kind="outfit" disabled={busy || v.busy} onDone={refresh} onError={setNotice} />}>
           {canEdit && (
             <form
               className="flex flex-col gap-2 sm:flex-row"

@@ -1,7 +1,8 @@
 import "server-only";
-import { characterExtraInput, characterInput, characterNoteInput, TOKEN_COSTS, type CharacterJobKind } from "@talestudio/core";
-import { and, asc, db, desc, eq, inArray, schema } from "@talestudio/db";
-import { urlFor } from "@talestudio/storage";
+import { CHARACTER_EXPORT_FORMAT, characterExtraInput, characterImageInput, characterInput, characterMemoryInput, characterNoteInput, MAX_STORED_REFERENCES, sniffImage, TOKEN_COSTS, type CharacterJobKind } from "@talestudio/core";
+import { and, asc, count, db, desc, eq, inArray, isNull, schema } from "@talestudio/db";
+import { keys, putObject, urlFor } from "@talestudio/storage";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { startCharacterJob } from "./pipeline";
 import { fail, invalidInput, type Failure } from "./validation";
@@ -9,7 +10,7 @@ import type { WorkspaceContext } from "./workspace";
 
 /**
  * TaleStudio Characters: persistent characters owned by the workspace.
- * Free: create, edit, approve references, lock, duplicate, export, write memory. Paid (TT): generations only.
+ * Free: create, import, edit, approve references, lock, duplicate, export, write memory. Paid (TT): generations only.
  */
 
 const slugify = (s: string) =>
@@ -70,9 +71,11 @@ export async function listCharacters(orgId: string) {
 export type CharacterCard = Awaited<ReturnType<typeof listCharacters>>[number];
 
 export async function createCharacter(ws: WorkspaceContext, raw: unknown): Promise<{ ok: true; id: string } | Failure> {
-  const parsed = characterInput.safeParse(raw);
+  const parsed = characterInput.extend({ memory: characterMemoryInput.default([]) }).safeParse(raw);
   if (!parsed.success) return invalidInput(parsed.error.issues);
-  const id = await insertWithSlug({ ...parsed.data, organizationId: ws.org.id, createdBy: ws.user.id });
+  const { memory, ...sheet } = parsed.data;
+  const id = await insertWithSlug({ ...sheet, organizationId: ws.org.id, createdBy: ws.user.id });
+  if (memory.length) await db.insert(schema.characterEvent).values(memory.map((m) => ({ ...m, characterId: id })));
   return { ok: true, id };
 }
 
@@ -144,6 +147,35 @@ export async function updateReference(ws: WorkspaceContext, id: string, refId: s
     await db.update(schema.characterReference).set({ approved: parsed.data.approved }).where(eq(schema.characterReference.id, refId));
   }
   return { ok: true };
+}
+
+/** Add an image the user already has. The first face becomes the main portrait; later ones are proposals to choose from. */
+export async function importReference(ws: WorkspaceContext, id: string, raw: unknown, bytes: Uint8Array): Promise<{ ok: true; id: string } | Failure> {
+  const c = await own(ws.org.id, id);
+  if (!c) return fail(404, "not_found", "Character not found");
+  const parsed = characterImageInput.safeParse(raw);
+  if (!parsed.success) return invalidInput(parsed.error.issues);
+  const { kind, label } = parsed.data;
+  if (kind === "face" && c.status === "locked") return fail(409, "character_locked", "Unlock the character to change its face");
+  const type = sniffImage(bytes);
+  if (!type) return fail(415, "unsupported_image", "JPEG, PNG or WebP images only");
+  const [stored] = await db.select({ n: count() }).from(schema.characterReference).where(eq(schema.characterReference.characterId, id));
+  if (stored!.n >= MAX_STORED_REFERENCES) return fail(409, "too_many_images", "Too many images for this character", { max: MAX_STORED_REFERENCES });
+
+  const storageKey = await putObject({ key: keys.character(ws.org.id, id, `import-${randomUUID()}.${type.ext}`), body: bytes, contentType: type.contentType });
+  const refId = await db.transaction(async (tx) => {
+    // Only one import can claim the empty main portrait.
+    const master =
+      kind === "face" &&
+      (await tx.update(schema.character).set({ masterKey: storageKey, updatedAt: new Date() }).where(and(eq(schema.character.id, id), isNull(schema.character.masterKey))).returning({ id: schema.character.id })).length > 0;
+    const [ref] = await tx
+      .insert(schema.characterReference)
+      .values({ characterId: id, kind: kind === "face" ? (master ? "master" : "candidate") : kind, label, storageKey, contentType: type.contentType, approved: master || kind !== "face" })
+      .returning({ id: schema.characterReference.id });
+    return ref!.id;
+  });
+  await syncCasts(id);
+  return { ok: true, id: refId };
 }
 
 export async function deleteReference(ws: WorkspaceContext, id: string, refId: string): Promise<{ ok: true } | Failure> {
@@ -267,7 +299,7 @@ export async function exportCharacter(orgId: string, id: string) {
   const v = await getCharacterView(orgId, id);
   if (!v) return null;
   const { busy: _b, jobs: _j, masterUrl, ...rest } = v;
-  return { format: "talestudio.character@1", exportedAt: new Date().toISOString(), ...rest, masterUrl, references: v.references.filter((r) => r.approved) };
+  return { format: CHARACTER_EXPORT_FORMAT, exportedAt: new Date().toISOString(), ...rest, masterUrl, references: v.references.filter((r) => r.approved) };
 }
 
 /** Link library characters to a project's cast so a production can feature them (no portrait regenerated). */

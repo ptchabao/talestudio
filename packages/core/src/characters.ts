@@ -6,7 +6,8 @@ import { STYLES } from "./schemas";
  *   story   → a narrative character: can age, change clothes, evolve with the story.
  *   persona → a permanent virtual identity (influencer, ambassador, presenter): once locked, the face,
  *             the voice and the personality never change; only outfits, sets and poses do.
- * Fictional characters only: references are generated, never uploaded photos of real people.
+ * Fictional characters only: references are generated, or imported by a user who confirms the character is fictional
+ * and that they hold the rights to its images. Never photos of real people.
  */
 export const CHARACTER_KINDS = ["story", "persona"] as const;
 export type CharacterKind = (typeof CHARACTER_KINDS)[number];
@@ -51,5 +52,45 @@ export const characterExtraInput = z.object({
 });
 
 export const characterNoteInput = z.object({ text: z.string().trim().min(3).max(1000) });
+
+/** Images of an existing character: "face" is the main portrait (a proposal when one is already chosen). */
+export const IMPORT_KINDS = ["face", "angle", "expression", "outfit"] as const;
+export type ImportKind = (typeof IMPORT_KINDS)[number];
+/** The browser resizes to IMPORT_MAX_SIDE first: references are sent inline to the image models, so they must stay light. */
+export const IMPORT_MAX_SIDE = 1280;
+export const IMPORT_MAX_BYTES = 3 * 1024 ** 2;
+export const IMPORT_MAX_IMAGES = 10;
+export const MAX_STORED_REFERENCES = 60;
+
+export const characterImageInput = z.object({
+  kind: z.enum(IMPORT_KINDS),
+  label: z.string().trim().max(120).default(""),
+  /** The user states the character is fictional and that they hold the rights to the image. */
+  confirmed: z.literal("true"),
+});
+
+/** Real type of an image from its first bytes (the declared type and the file name prove nothing). */
+export function sniffImage(b: Uint8Array): { contentType: string; ext: string } | null {
+  const ascii = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { contentType: "image/jpeg", ext: "jpg" };
+  if (b[0] === 0x89 && ascii(1, 8) === "PNG\r\n\x1a\n") return { contentType: "image/png", ext: "png" };
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return { contentType: "image/webp", ext: "webp" };
+  return null;
+}
+
+export const characterMemoryInput = z.array(z.object({ text: z.string().trim().min(1).max(1000), createdAt: z.coerce.date() })).max(50);
+
+export const CHARACTER_EXPORT_FORMAT = "talestudio.character@1";
+const characterExport = characterInput.extend({ format: z.literal(CHARACTER_EXPORT_FORMAT), events: characterMemoryInput.default([]) });
+
+/** Sheet and memory of a file made by "Export". Its image links expire, so images are imported separately. */
+export function parseCharacterExport(text: string): { sheet: CharacterInput; memory: z.infer<typeof characterMemoryInput> } | null {
+  try {
+    const { format: _f, events, ...sheet } = characterExport.parse(JSON.parse(text));
+    return { sheet, memory: events };
+  } catch {
+    return null;
+  }
+}
 
 export type CharacterJobKind = "candidates" | "pack" | "extra";

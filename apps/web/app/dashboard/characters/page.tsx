@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/workspace";
 import { can } from "@talestudio/core";
 import { Badge } from "@talestudio/ui/badge";
 import { Button } from "@talestudio/ui/button";
-import { Lock, Plus, UserRound } from "lucide-react";
+import { Lock, Plus, Upload, UserRound } from "lucide-react";
 import Link from "next/link";
 
 export async function generateMetadata() {
@@ -20,14 +20,14 @@ export default async function CharactersPage() {
   const canEdit = can(ws.role, "character:edit");
   return (
     <>
-      <PageHeader title={c.title} description={c.subtitle} actions={canEdit && <Button asChild><Link href="/dashboard/characters/new"><Plus /> {c.new}</Link></Button>} />
+      <PageHeader title={c.title} description={c.subtitle} actions={canEdit && <div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link href="/dashboard/characters/import"><Upload /> {c.import.action}</Link></Button><Button asChild><Link href="/dashboard/characters/new"><Plus /> {c.new}</Link></Button></div>} />
       <div className="px-8 py-8">
         {characters.length === 0 ? (
           <div className="grid place-items-center rounded-lg bg-muted px-6 py-20 text-center">
             <UserRound className="size-6 text-steel" />
             <p className="mt-4 font-semibold">{c.empty}</p>
             <p className="mt-1 max-w-[420px] text-sm text-muted-foreground">{c.emptyBody}</p>
-            {canEdit && <Button asChild className="mt-6"><Link href="/dashboard/characters/new"><Plus /> {c.new}</Link></Button>}
+            {canEdit && <div className="mt-6 flex flex-wrap justify-center gap-2"><Button asChild><Link href="/dashboard/characters/new"><Plus /> {c.new}</Link></Button><Button asChild variant="outline"><Link href="/dashboard/characters/import"><Upload /> {c.import.action}</Link></Button></div>}
           </div>
         ) : (
           <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

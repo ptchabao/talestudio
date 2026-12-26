@@ -86,12 +86,15 @@ Invitations : e-mail envoyé via Resend si `RESEND_API_KEY` est défini, sinon l
 
 Des personnages persistants, rattachés au **workspace** (pas à un projet) et réutilisables dans toutes les productions.
 Deux types : personnage d'histoire (évolue) et identité virtuelle (persona : visage, voix et personnalité verrouillés).
-Personnages **fictifs uniquement** : les visages sont générés, jamais importés de photos de personnes réelles.
+Personnages **fictifs uniquement**, jamais de photos de personnes réelles : les visages sont générés, ou importés par
+l'utilisateur, qui doit confirmer que le personnage est fictif et qu'il a les droits sur les images.
 
 - Fiche : ADN visuel, personnalité, histoire, voix fixe (archétype + interprétation), style.
 - Visage : 4 propositions (60 TT) → choix du visage principal. Pack d'identité (150 TT) : 6 angles + 4 expressions,
   chacun comparé au visage principal par Claude et approuvé automatiquement s'il lui ressemble. Tenue ou expression : 15 TT.
 - Verrouillage = nouvelle version (instantané comparable). Duplication et export JSON gratuits.
+- Import gratuit (`/dashboard/characters/import`) : images (la première devient le visage principal) et, au choix, un export
+  JSON pour la fiche et la mémoire. Images réduites à 1280 px dans le navigateur, type vérifié côté serveur.
 - Mémoire : un événement est ajouté à chaque production terminée ; le scénariste reçoit personnalité et mémoire.
 - En production : les personnages choisis rejoignent la distribution du projet avec leur visage principal (aucun nouveau
   portrait), chaque image clé reçoit leurs meilleures références approuvées, est vérifiée (« ressemblance faible »
