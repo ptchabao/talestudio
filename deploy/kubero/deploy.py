@@ -98,9 +98,10 @@ def apps(s):
         "printf '%s' \"$STUDIO_IDENTITIES\" > /tmp/s3.json && exec weed server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -volume.max=0 -s3 -s3.port=8333 -s3.config=/tmp/s3.json",
         env={"STUDIO_IDENTITIES": identities}, host=S3_HOST, health="/healthz", volumes=[volume("studio-s3-data", "20Gi", "/data")],
     )
+    # The addon makes "talestudio" the superuser (there is no "postgres" role): Temporal creates its databases with it.
     temporal = app(
         "studio-temporal", "temporalio/auto-setup:1.29.1", 7233, "exec /etc/temporal/entrypoint.sh autosetup",
-        env={"DB": "postgres12", "DB_PORT": "5432", "POSTGRES_USER": "postgres", "POSTGRES_PWD": s["POSTGRES_ADMIN_PASSWORD"], "POSTGRES_SEEDS": "studio-postgres"},
+        env={"DB": "postgres12", "DB_PORT": "5432", "POSTGRES_USER": "talestudio", "POSTGRES_PWD": s["POSTGRES_PASSWORD"], "POSTGRES_SEEDS": "studio-postgres"},
     )
     rodium = s.get("RODIUM_API_KEY") or sys.exit("RODIUM_API_KEY (production key) missing from deploy/kubero/secrets.env")
     env = {
