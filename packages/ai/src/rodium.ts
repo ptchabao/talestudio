@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { Character, Format, Shot, Style } from "@talestudio/core";
+import { sniffImage, type Character, type Format, type Shot, type Style } from "@talestudio/core";
 import type { ClaudeRoute } from "./anthropic";
 import { voiceKind, type VoiceKind } from "./elevenlabs";
 import { characterPrompt, keyframePrompt } from "./prompts";
@@ -20,6 +20,8 @@ const MODELS = {
   /** Identity checks compare two images: a smaller model is plenty. */
   check: process.env.RODIUM_CHECK_MODEL ?? "anthropic/claude-sonnet-5-5",
   image: process.env.RODIUM_IMAGE_MODEL ?? "bytedance/seedream-5-0-lite",
+  /** Another provider's model, used while the first one is down. Empty string = none. */
+  imageBackup: process.env.RODIUM_IMAGE_BACKUP_MODEL ?? "bytedance/seedream-5-0-pro",
   video: process.env.RODIUM_VIDEO_MODEL ?? "bytedance/seedance-1-0-pro",
   speech: process.env.RODIUM_SPEECH_MODEL ?? "openai/gpt-4o-mini-tts",
   transcribe: process.env.RODIUM_TRANSCRIBE_MODEL ?? "openai/gpt-4o-transcribe-diarize",
@@ -68,7 +70,7 @@ const VIDEO: Record<string, { rodiPerSecond: number; durations: number[]; resolu
   "google/veo-3.1-lite": { rodiPerSecond: 23.7, durations: [4, 6, 8], resolution: "720p" },
   "google/veo-3.1-fast": { rodiPerSecond: 63.1, durations: [4, 6, 8], resolution: "720p" },
 };
-const imageRodi = () => IMAGE_RODI[MODELS.image] ?? 50;
+const imageRodi = (model: string) => IMAGE_RODI[model] ?? 50;
 const videoSpec = () => VIDEO[MODELS.video] ?? { rodiPerSecond: 75, durations: [5, 10], resolution: undefined };
 
 /** Every request body (base64 images included) must stay under 10 MiB, or the gateway returns 413. */
@@ -144,7 +146,10 @@ interface MediaOut {
 
 function media(out: MediaOut, fallbackType: string, costUsd: number, provider: string): GeneratedAsset {
   const first = out.data?.[0];
-  if (first?.b64_json) return { bytes: new Uint8Array(Buffer.from(first.b64_json, "base64")), contentType: first.mime_type ?? fallbackType, costUsd, provider };
+  if (first?.b64_json) {
+    const bytes = new Uint8Array(Buffer.from(first.b64_json, "base64"));
+    return { bytes, contentType: sniffImage(bytes)?.contentType ?? first.mime_type ?? fallbackType, costUsd, provider };
+  }
   if (first?.url) return { url: first.url, contentType: first.mime_type ?? fallbackType, costUsd, provider };
   throw new Error(`${provider} returned no media`);
 }
@@ -200,8 +205,19 @@ async function references(urls: string[]): Promise<string[]> {
 }
 
 async function generate(prompt: string, size: string, images: string[]): Promise<GeneratedAsset> {
-  const out = await postJson<MediaOut>("/images/generations", { model: MODELS.image, prompt, size, n: 1, ...(images.length ? { images } : {}) }, 3 * 60_000);
-  return media(out, "image/png", usd(imageRodi()), `rodium:${MODELS.image}`);
+  const run = async (model: string) => {
+    const out = await postJson<MediaOut>("/images/generations", { model, prompt, size, n: 1, ...(images.length ? { images } : {}) }, 3 * 60_000);
+    return media(out, "image/png", usd(imageRodi(model)), `rodium:${model}`);
+  };
+  try {
+    return await run(MODELS.image);
+  } catch (err) {
+    // The model is down, or this key may not use it. Anything else (bad request, empty wallet) would fail the same way.
+    const unavailable = err instanceof RodiumError && (err.status >= 500 || err.status === 403 || err.status === 404);
+    if (!unavailable || !MODELS.imageBackup || MODELS.imageBackup === MODELS.image) throw err;
+    console.warn(`[ai:image] ${MODELS.image} unavailable, using ${MODELS.imageBackup}: ${err.message}`);
+    return run(MODELS.imageBackup);
+  }
 }
 
 export class RodiumVideoGenerator implements VideoGenerator {
