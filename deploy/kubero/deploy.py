@@ -92,11 +92,12 @@ def volume(name, size, mount):
 
 
 def apps(s):
-    identities = json.dumps({"identities": [{"name": "studio", "credentials": [{"accessKey": s["S3_ACCESS_KEY_ID"], "secretKey": s["S3_SECRET_ACCESS_KEY"]}], "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]})
+    # Kubero ignores run commands on Docker images, so SeaweedFS starts with its defaults (S3 on 8333, data in /data).
+    # Without these two variables it accepts anonymous reads and writes: main() checks that it refuses them.
     storage = app(
-        "studio-s3", "chrislusf/seaweedfs:4.50", 8333,
-        "printf '%s' \"$STUDIO_IDENTITIES\" > /tmp/s3.json && exec weed server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -volume.max=0 -s3 -s3.port=8333 -s3.config=/tmp/s3.json",
-        env={"STUDIO_IDENTITIES": identities}, host=S3_HOST, health="/healthz", volumes=[volume("studio-s3-data", "20Gi", "/data")],
+        "studio-s3", "chrislusf/seaweedfs:4.50", 8333, "",
+        env={"AWS_ACCESS_KEY_ID": s["S3_ACCESS_KEY_ID"], "AWS_SECRET_ACCESS_KEY": s["S3_SECRET_ACCESS_KEY"]},
+        host=S3_HOST, health="/healthz", volumes=[volume("studio-s3-data", "20Gi", "/data")],
     )
     # The addon makes "talestudio" the superuser (there is no "postgres" role): Temporal creates its databases with it.
     temporal = app(
@@ -132,6 +133,19 @@ def apps(s):
     return {"storage": storage, "temporal": temporal, "studio": studio}
 
 
+def check_storage_is_private():
+    for _ in range(12):
+        time.sleep(4)
+        try:
+            urllib.request.urlopen(f"https://{S3_HOST}/talestudio?list-type=2", timeout=10)
+        except urllib.error.HTTPError as err:
+            if err.code == 403:
+                return print("storage: anonymous access refused")
+        except OSError:
+            pass  # restarting, or certificate not issued yet
+    sys.exit("storage: anonymous access is NOT refused, check studio-s3 now")
+
+
 def main():
     status, body = call("POST", "/api/auth/login", {"username": "admin", "password": os.environ["KUBERO_PASSWORD"]})
     token = (body or {}).get("access_token") or sys.exit(f"login failed ({status})")
@@ -141,6 +155,14 @@ def main():
         base = f"/api/apps/{PIPELINE}/{PHASE}"
         status, current = call("GET", f"{base}/{spec['name']}", token=token)
         version = (current or {}).get("metadata", {}).get("resourceVersion") if status == 200 else None
+        if version and key == "storage":
+            # SeaweedFS locks its data folder: the old pod must be gone before the new one starts.
+            call("PUT", f"{base}/{spec['name']}/{version}", {**spec, "web": {**spec["web"], "replicaCount": 0}}, token)
+            for _ in range(20):
+                time.sleep(3)
+                if not call("GET", f"{base}/{spec['name']}/pods", token=token)[1]:
+                    break
+            version = call("GET", f"{base}/{spec['name']}", token=token)[1]["metadata"]["resourceVersion"]
         if version:
             status, _ = call("PUT", f"{base}/{spec['name']}/{version}", spec, token)
         else:
@@ -151,6 +173,8 @@ def main():
         print(f"{spec['name']}: {'updated' if version else 'created'} ({status})")
         if status >= 400 or not stored:
             sys.exit(f"{spec['name']} was not stored by Kubero")
+        if key == "storage":
+            check_storage_is_private()
 
 
 main()

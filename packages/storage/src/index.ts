@@ -21,6 +21,8 @@ export const s3 =
     region: process.env.S3_REGION ?? "us-east-1",
     endpoint: process.env.S3_ENDPOINT || undefined,
     forcePathStyle: Boolean(process.env.S3_ENDPOINT), // LocalStack in dev
+    // Otherwise presigned uploads are signed with the checksum of an empty body and every real file is rejected.
+    requestChecksumCalculation: "WHEN_REQUIRED",
     credentials:
       process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY
         ? { accessKeyId: process.env.S3_ACCESS_KEY_ID, secretAccessKey: process.env.S3_SECRET_ACCESS_KEY }
