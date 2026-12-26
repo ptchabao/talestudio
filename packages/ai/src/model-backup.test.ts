@@ -7,6 +7,8 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]);
 let server: Server;
 let base: string;
 let status: Record<string, number> = {};
+/** Number of requests to refuse with a 429 first. */
+let throttled = 0;
 const asked: Record<string, unknown>[] = [];
 let rodium: typeof import("./rodium");
 
@@ -17,8 +19,8 @@ beforeAll(async () => {
     req.on("data", (c) => (body += c)).on("end", () => {
       const json = JSON.parse(body) as { model: string };
       asked.push(json);
-      const code = status[json.model] ?? 200;
-      res.writeHead(code, { "content-type": "application/json" });
+      const code = throttled-- > 0 ? 429 : (status[json.model] ?? 200);
+      res.writeHead(code, { "content-type": "application/json", ...(code === 429 ? { "retry-after": "0.05" } : {}) });
       const data = req.url!.includes("videos") ? { url: "https://x/v.mp4" } : { b64_json: JPEG.toString("base64") };
       res.end(JSON.stringify(code === 200 ? { data: [data] } : { error: { code: "provider_unavailable" } }));
     });
@@ -41,6 +43,7 @@ afterAll(() => {
 beforeEach(() => {
   asked.length = 0;
   status = {};
+  throttled = 0;
 });
 
 const models = () => asked.map((a) => a.model);
@@ -66,6 +69,20 @@ describe("model outage", () => {
   it("fails with the last error when everything is down", async () => {
     status = { "main/image": 502, "google/gemini-3.1-flash-lite-image": 502, "bytedance/seedream-5-0-pro": 503 };
     await expect(draw()).rejects.toThrow("503");
+  });
+
+  it("waits for its turn when the only model left limits requests per minute", async () => {
+    const google = "google/gemini-3.1-flash-lite-image";
+    throttled = 4; // all three models once, then the first one again
+    await expect(draw()).resolves.toMatchObject({ provider: `rodium:${google}` });
+    expect(models()).toEqual(["main/image", google, "bytedance/seedream-5-0-pro", "main/image", google]);
+  });
+
+  it("does not wait for models that are down", async () => {
+    status = { "main/image": 502, "google/gemini-3.1-flash-lite-image": 429, "bytedance/seedream-5-0-pro": 502 };
+    setTimeout(() => delete status["google/gemini-3.1-flash-lite-image"], 200);
+    await draw();
+    expect(models().filter((m) => m !== "google/gemini-3.1-flash-lite-image")).toEqual(["main/image", "bytedance/seedream-5-0-pro"]);
   });
 
   it("sends the video backup its own settings and still sells the clip above cost", async () => {

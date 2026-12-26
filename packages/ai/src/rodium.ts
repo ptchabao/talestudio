@@ -92,6 +92,8 @@ export class RodiumError extends Error {
     readonly status: number,
     readonly code: string | undefined,
     message: string,
+    /** Seconds to wait before trying again, when the gateway says so (429). */
+    readonly retryAfter?: number,
   ) {
     super(message);
     this.name = "RodiumError";
@@ -108,7 +110,7 @@ function apiKey(): string {
  * POST with node:http(s) rather than fetch: video and long transcriptions answer after several minutes,
  * past undici's 5-minute headers timeout.
  */
-function post(path: string, body: Buffer, contentType: string, timeoutMs: number): Promise<{ status: number; body: Buffer }> {
+function post(path: string, body: Buffer, contentType: string, timeoutMs: number): Promise<{ status: number; body: Buffer; retryAfter?: number }> {
   if (body.byteLength > MAX_BODY) return Promise.reject(new RodiumError(413, "payload_too_large", `Rodium request for ${path} is ${body.byteLength} bytes (limit 10 MiB)`));
   const url = new URL(`${BASE_URL}/v1${path}`);
   const send = url.protocol === "http:" ? httpRequest : httpsRequest;
@@ -116,7 +118,7 @@ function post(path: string, body: Buffer, contentType: string, timeoutMs: number
     const req = send(url, { method: "POST", timeout: timeoutMs, headers: { authorization: `Bearer ${apiKey()}`, "content-type": contentType, "content-length": body.byteLength } }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks), retryAfter: Number(res.headers["retry-after"]) || undefined }));
       res.on("error", reject);
     });
     req.on("timeout", () => req.destroy(new RodiumError(504, "timeout", `Rodium ${path} did not answer within ${timeoutMs / 1000}s`)));
@@ -127,19 +129,19 @@ function post(path: string, body: Buffer, contentType: string, timeoutMs: number
 
 async function postJson<T>(path: string, json: unknown, timeoutMs: number): Promise<T> {
   const res = await post(path, Buffer.from(JSON.stringify(json)), "application/json", timeoutMs);
-  if (res.status >= 400) throw toError(res.status, res.body);
+  if (res.status >= 400) throw toError(res.status, res.body, res.retryAfter);
   return JSON.parse(res.body.toString("utf8")) as T;
 }
 
 /** Gateway errors use `{ error: { code } }`; maintenance uses a top-level `code`. 402 = insufficient_balance. */
-function toError(status: number, body: Buffer): RodiumError {
+function toError(status: number, body: Buffer, retryAfter?: number): RodiumError {
   const text = body.toString("utf8");
   let code: string | undefined;
   try {
     const j = JSON.parse(text) as { code?: string; error?: { code?: string; type?: string } };
     code = j.error?.code ?? j.error?.type ?? j.code;
   } catch {}
-  return new RodiumError(status, code, `Rodium ${status}${code ? ` ${code}` : ""}: ${text.slice(0, 500)}`);
+  return new RodiumError(status, code, `Rodium ${status}${code ? ` ${code}` : ""}: ${text.slice(0, 500)}`, retryAfter);
 }
 
 /** The gateway never fetches remote media: images and audio go inline as base64. */
@@ -222,21 +224,42 @@ async function generate(prompt: string, size: string, images: string[]): Promise
   });
 }
 
+/** How long one image or clip may wait for its turn when the providers limit the number of requests per minute. */
+const MAX_THROTTLED_MS = 20 * 60_000;
+
 /**
- * Next model when one is down or this key may not use it. Anything else (bad request, empty wallet) would fail the
- * same way, and after our own timeout the first model may still finish and be billed.
+ * Next model when one is down, busy, or not allowed for this key. When only busy ones are left, wait the delay the
+ * gateway asks for and try them again. Anything else (bad request, empty wallet) would fail the same way, and after
+ * our own timeout the first model may still finish and be billed.
  */
 async function withBackups<T>(step: string, models: string[], run: (model: string) => Promise<T>): Promise<T> {
-  const queue = [...new Set(models)];
+  const deadline = Date.now() + MAX_THROTTLED_MS;
+  let candidates = [...new Set(models)];
   for (;;) {
-    const model = queue.shift()!;
-    try {
-      return await run(model);
-    } catch (err) {
-      const unavailable = err instanceof RodiumError && err.code !== "timeout" && (err.status >= 500 || err.status === 403 || err.status === 404);
-      if (!unavailable || !queue.length) throw err;
-      console.warn(`[ai:${step}] ${model} unavailable, trying ${queue[0]}: ${err.message}`);
+    const busy: string[] = [];
+    let wait = 0;
+    let last: unknown;
+    for (const model of candidates) {
+      try {
+        return await run(model);
+      } catch (err) {
+        const throttled = err instanceof RodiumError && err.status === 429;
+        const unavailable = err instanceof RodiumError && err.code !== "timeout" && (err.status >= 500 || err.status === 403 || err.status === 404);
+        if (!throttled && !unavailable) throw err;
+        if (throttled) {
+          busy.push(model);
+          const asked = Math.min(err.retryAfter ?? 20, 120) * 1000;
+          wait = wait ? Math.min(wait, asked) : asked;
+        }
+        console.warn(`[ai:${step}] ${model} ${throttled ? "busy" : "unavailable"}: ${err.message.slice(0, 200)}`);
+        last = err;
+      }
     }
+    // Jitter: several images wait at the same time and must not all come back at once.
+    wait *= 1 + Math.random();
+    if (!busy.length || Date.now() + wait > deadline) throw last;
+    await new Promise((done) => setTimeout(done, wait));
+    candidates = busy;
   }
 }
 
@@ -272,13 +295,17 @@ const VOICES: Record<VoiceKind, string> = {
 export class RodiumSpeechSynthesizer implements SpeechSynthesizer {
   async speak(input: { text: string; voice: string; language: string; preset?: VoiceKind }): Promise<GeneratedAsset> {
     const instructions = MODELS.speech.startsWith("openai/") ? { instructions: `Speak in language "${input.language}". Voice: ${input.voice}.` } : {};
-    const res = await post(
-      "/audio/speech",
-      Buffer.from(JSON.stringify({ model: MODELS.speech, input: input.text, voice: VOICES[input.preset ?? voiceKind(input.voice)], response_format: "mp3", ...instructions })),
-      "application/json",
-      2 * 60_000,
-    );
-    if (res.status >= 400) throw toError(res.status, res.body);
+    // One model only (another one would change the voice), but it may ask to wait for its turn.
+    const res = await withBackups("speech", [MODELS.speech], async (model) => {
+      const out = await post(
+        "/audio/speech",
+        Buffer.from(JSON.stringify({ model, input: input.text, voice: VOICES[input.preset ?? voiceKind(input.voice)], response_format: "mp3", ...instructions })),
+        "application/json",
+        2 * 60_000,
+      );
+      if (out.status >= 400) throw toError(out.status, out.body, out.retryAfter);
+      return out;
+    });
     if (!res.body.byteLength) throw new Error(`rodium:${MODELS.speech} returned no audio`);
     return { bytes: new Uint8Array(res.body), contentType: "audio/mpeg", costUsd: usd((input.text.length / 1000) * (SPEECH_RODI[MODELS.speech] ?? 80)), provider: `rodium:${MODELS.speech}` };
   }
@@ -297,7 +324,7 @@ export class RodiumTranscriber implements Transcriber {
     form.append("chunking_strategy", "auto");
     const encoded = new Request("http://localhost", { method: "POST", body: form });
     const res = await post("/audio/transcriptions", Buffer.from(await encoded.arrayBuffer()), encoded.headers.get("content-type")!, 20 * 60_000);
-    if (res.status >= 400) throw toError(res.status, res.body);
+    if (res.status >= 400) throw toError(res.status, res.body, res.retryAfter);
     const out = JSON.parse(res.body.toString("utf8")) as { segments?: { start: number; end: number; text: string }[] };
     const segments = (out.segments ?? []).map((s) => ({ start: s.start, end: s.end, text: s.text.trim() })).filter((s) => s.text);
     if (!segments.length) throw new Error(`rodium:${MODELS.transcribe} returned no timestamped segments`);
